@@ -8,8 +8,8 @@ development first; read the whole policy before resubmitting). Retry around Febr
 
 | Flavor | Goes to | Folder tabs | Extra permission |
 |---|---|---|---|
-| `full` (default) | GitHub releases, F-Droid, sideload | list folders in the app (after the user turns on "All files access"); picker as fallback | `MANAGE_EXTERNAL_STORAGE` |
-| `play` | Google Play | open Android's file picker in that folder | none |
+| `full` (default) | GitHub releases, Google Play (since 0.1.3), F-Droid, sideload | list folders in the app (after the user turns on "All files access"); picker as fallback | `MANAGE_EXTERNAL_STORAGE` |
+| `play` | not used (Play had it up to 0.1.1) | open Android's file picker in that folder | none |
 
 Same package name and version for both, so one can update the other when signed with the same key.
 `build-release.ps1` builds `full` unless given `-Flavor play`; `dev/phone-test.sh` the same with

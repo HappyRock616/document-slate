@@ -40,8 +40,8 @@ before ever uploading it to Play.)
 - **Government / financial / health features:** none.
 
 ## Permissions Declaration (All files access)
-Only needed if the `full` flavor (with `MANAGE_EXTERNAL_STORAGE`) is ever uploaded to Play.
-Today Play gets the `play` flavor, which has no storage permission and needs no declaration.
+Play gets the `full` flavor (with `MANAGE_EXTERNAL_STORAGE`) since 0.1.3, so this declaration is filed
+(approved 2026-11-29). One version everywhere: never upload the `play` flavor again.
 Document management is one of the uses Google allows for "All files access"; the declaration form
 asks for the core feature that needs it and a short video of it.
 

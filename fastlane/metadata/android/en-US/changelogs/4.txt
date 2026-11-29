@@ -1,0 +1,2 @@
+- Same build on Google Play and GitHub: turn on "All files access" and the Downloads, Documents and other folder tabs list your files right in the app. Open a document from the list and it saves back where it is.
+- The version shown in Settings is now correct.
