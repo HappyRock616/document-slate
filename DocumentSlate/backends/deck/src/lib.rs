@@ -52,6 +52,9 @@ pub enum SourceFormat {
     Native,
     /// A text outline (`.txt`, `.md`, `.rtf`) turned into slides. Saving can't go back to it.
     Outline,
+    /// Old binary PowerPoint 97-2003 (`.ppt` / `.pot` / `.pps`). Import only: saving writes a new
+    /// `.pptx`, the original file is never overwritten.
+    Ppt,
     /// Made in the app (File > New or the sample).
     New,
 }
@@ -186,14 +189,18 @@ pub struct DeckDoc {
 impl DeckDoc {
     /// Open a presentation from its bytes. `name` is the file name (its extension helps tell
     /// outline files apart). Reads `.pptx` / `.potx` / `.ppsx` / `.pptm`, `.deckcraft`, and
-    /// `.txt` / `.md` / `.rtf` outlines. `.odp` and old binary `.ppt` are NOT supported by the
-    /// engine yet; they return a clear error.
+    /// `.txt` / `.md` / `.rtf` outlines, and old binary `.ppt` / `.pot` / `.pps` (import only).
+    /// `.odp` is NOT supported by the engine yet; it returns a clear error.
     pub fn open_bytes(name: &str, bytes: &[u8]) -> DeckResult<DeckDoc> {
         if let Some(why) = unsupported_format(name, bytes) {
             return Err(why);
         }
         let (doc, damage) = engine_file::open_checked(name, bytes).map_err(|e| e.to_string())?;
-        let source = if deckcraft_pptx::sniff(bytes) {
+        // Compound file (D0 CF 11 E0) that isn't an encrypted .pptx: old binary PowerPoint.
+        let legacy_ppt = bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) && !deckcraft_pptx::is_encrypted(bytes);
+        let source = if legacy_ppt {
+            SourceFormat::Ppt
+        } else if deckcraft_pptx::sniff(bytes) {
             SourceFormat::Pptx
         } else if bytes.starts_with(b"PK") {
             SourceFormat::Native
@@ -201,6 +208,9 @@ impl DeckDoc {
             SourceFormat::Outline
         };
         let mut open_warnings = Vec::new();
+        if source == SourceFormat::Ppt {
+            open_warnings.push("This is an old PowerPoint 97-2003 file. Changes are saved as a new .pptx copy; the original stays as it is.".into());
+        }
         if !damage.slides.is_empty() {
             open_warnings.push(format!(
                 "{} slide(s) in this file couldn't be read and are missing. Save under a new name to keep the original.",
@@ -548,11 +558,7 @@ fn unsupported_format(name: &str, bytes: &[u8]) -> Option<String> {
     if odp || lower.ends_with(".odp") || lower.ends_with(".otp") {
         return Some("OpenDocument presentations (.odp) can't be opened yet: the presentation engine only reads PowerPoint (.pptx) files.".into());
     }
-    // Old binary PowerPoint 97-2003: a "compound file" (starts D0 CF 11 E0). Encrypted .pptx files
-    // use the same container; the engine gives its own "password-protected" message for those.
-    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) && !deckcraft_pptx::is_encrypted(bytes) {
-        return Some("Old PowerPoint 97-2003 files (.ppt) can't be opened yet. Save it as .pptx on a computer first.".into());
-    }
+    // Old binary PowerPoint 97-2003 (.ppt) is read by the engine since DeckCraft v0.20.0.
     None
 }
 

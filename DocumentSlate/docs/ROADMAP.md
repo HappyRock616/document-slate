@@ -49,4 +49,4 @@ laser, .odp support.
 select and copy text, restyle existing comments, OCR.
 
 **Suite**: smaller app size (align duplicate engine library versions), four launcher icons,
-.doc and .ppt saving (engine limits).
+.doc and .ppt saving (engine limits; both open, and save as .docx/.pptx).

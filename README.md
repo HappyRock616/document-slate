@@ -10,7 +10,7 @@ One app, four tools:
 |-----------|-----------------------------|---------|
 | Word Slate | Documents (.docx .odt .rtf .txt) | Blue |
 | Grid Slate | Spreadsheets (.xlsx .xls .ods .csv) | Green |
-| Deck Slate | Presentations (.pptx .ppsx) | Orange |
+| Deck Slate | Presentations (.pptx .ppsx; opens .ppt) | Orange |
 | Page Slate | PDF: comments, forms, fill and sign, certificate signatures | Red |
 
 Files open in a fast viewer; editing loads only when you tap Edit. Printing goes through Android's

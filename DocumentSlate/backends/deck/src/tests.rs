@@ -313,10 +313,6 @@ fn unsupported_formats_say_so() {
     odp.extend_from_slice(b"mimetypeapplication/vnd.oasis.opendocument.presentation");
     let e = DeckDoc::open_bytes("talk.odp", &odp).err().unwrap();
     assert!(e.contains(".odp"), "{e}");
-    let mut ppt = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-    ppt.resize(4096, 0);
-    let e = DeckDoc::open_bytes("old.ppt", &ppt).err().unwrap();
-    assert!(e.contains(".ppt"), "{e}");
     assert!(DeckDoc::open_bytes("junk.pptx", b"not a deck").is_err());
     assert_eq!(SaveFormat::from_file_name("x.odp"), None);
     assert_eq!(SaveFormat::from_file_name("X.PPTX"), Some(SaveFormat::Pptx));
@@ -407,4 +403,21 @@ fn links_under_a_point() {
     let bytes = d.save_bytes(SaveFormat::Pptx).unwrap().bytes;
     let r = DeckDoc::open_bytes("links.pptx", &bytes).unwrap();
     check(&r);
+}
+
+/// Old binary PowerPoint 97-2003 opens (upstream's own small .pps sample), says it's an old file,
+/// and saves to a new .pptx that reopens with the same slides.
+#[test]
+fn old_ppt_opens_and_saves_as_pptx() {
+    let bytes = include_bytes!("../../../../DeckSlate/crates/ppt/tests/fixtures/old-talk.pps");
+    let mut d = DeckDoc::open_bytes("old-talk.pps", bytes).unwrap();
+    assert_eq!(d.source_format(), SourceFormat::Ppt);
+    let n = d.slide_count();
+    assert!(n > 0);
+    assert!(d.take_messages().iter().any(|m| m.contains("97-2003")));
+    assert_eq!(SaveFormat::from_file_name("old-talk.pps"), None, "never written back as .ppt/.pps");
+    let out = d.save_bytes(SaveFormat::Pptx).unwrap();
+    let r = DeckDoc::open_bytes("old-talk.pptx", &out.bytes).unwrap();
+    assert_eq!(r.source_format(), SourceFormat::Pptx);
+    assert_eq!(r.slide_count(), n);
 }
