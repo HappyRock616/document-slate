@@ -476,3 +476,25 @@ fn hyperlink_formula_is_a_link() {
     assert_eq!(doc.cell(0, a("A2")).unwrap().link.as_deref(), Some("https://example.org"));
     assert_eq!(doc.cell(0, a("A3")).unwrap().link, None);
 }
+
+/// A workbook with a password to modify still opens (to view); the app asks for the password
+/// before editing, and only the right one passes. A workbook without one needs none.
+#[test]
+fn password_to_modify() {
+    use gridcraft_engine::model::{PasswordHash, WriteReservation};
+    let mut s = gridcraft_engine::Session::new();
+    s.new_workbook();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).write_reservation = Some(WriteReservation {
+        user_name: "Pat".into(),
+        password: Some(PasswordHash::new_sha512("open sesame", b"0123456789abcdef")),
+        ..Default::default()
+    });
+    let bytes = gridcraft_engine::io::save_bytes(&s.doc().unwrap().wb, "reserved.xlsx").unwrap();
+    let doc = GridDoc::open_bytes("reserved.xlsx", &bytes).unwrap();
+    assert_eq!(doc.modify_reserved_by().as_deref(), Some("Pat"));
+    assert!(!doc.check_modify_password("wrong"));
+    assert!(doc.check_modify_password("open sesame"));
+    let plain = GridDoc::new_blank("plain.xlsx");
+    assert_eq!(plain.modify_reserved_by(), None);
+    assert!(plain.check_modify_password(""));
+}

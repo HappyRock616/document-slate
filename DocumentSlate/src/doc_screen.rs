@@ -108,6 +108,11 @@ pub trait DocScreen {
     fn take_open_notice(&mut self) -> Option<String> {
         None
     }
+    /// The password the user typed into the "password to modify" card (asked by `set_editing`).
+    /// Ok: editing starts; Err: the message to show on the card again.
+    fn password_entered(&mut self, _password: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Open a non-Word file in its app's screen (None: not one of theirs, or that app is switched off).
@@ -122,6 +127,27 @@ pub fn open(tool: Tool, name: &str, bytes: &[u8]) -> Option<Result<Box<dyn DocSc
         Tool::Page => Some(crate::pdf_ui::PdfScreen::open(name, bytes).map(|s| Box::new(s) as Box<dyn DocScreen>)),
         _ => None,
     }
+}
+
+/// Open a password-protected (encrypted) file with its password. Only spreadsheets support it
+/// for now; other apps open as usual.
+#[allow(unused_variables)]
+pub fn open_with_password(tool: Tool, name: &str, bytes: &[u8], password: &str) -> Option<Result<Box<dyn DocScreen>, String>> {
+    match tool {
+        #[cfg(feature = "grid")]
+        Tool::Grid => Some(crate::grid_ui::GridScreen::open_with_password(name, bytes, password).map(|s| Box::new(s) as Box<dyn DocScreen>)),
+        _ => open(tool, name, bytes),
+    }
+}
+
+/// Error text that means "this file needs a password to open" (ask for one and retry).
+pub fn needs_password(e: &str) -> bool {
+    #[cfg(feature = "grid")]
+    if e.contains(slate_grid::PASSWORD_REQUIRED) {
+        return true;
+    }
+    let _ = e;
+    false
 }
 
 /// A new blank document in that app ("New Deck Slate").
@@ -145,4 +171,12 @@ pub fn built_in(tool: Tool) -> bool {
         Tool::Grid => cfg!(feature = "grid"),
         Tool::Page => cfg!(feature = "pdf"),
     }
+}
+
+/// A fresh id for one opened document's page scroller. egui remembers scroll offsets by id, and
+/// the page area has the same automatic id for every document, so without this a newly opened
+/// file starts at the scroll position of the one before it.
+pub fn next_scroll_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

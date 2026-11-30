@@ -67,12 +67,13 @@ env_logger = "0.11"
 [patch.crates-io]
 # PdfCraft (PDF app) patches a few PDF crates with fixed copies in PageSlate/vendor/ (these vello
 # copies are the old 0.0.x versions hayro uses; egui's/WordCraft's vello 0.2 is not affected).
-hayro-interpret = { path = "../PageSlate/vendor/hayro-interpret" }
-hayro = { path = "../PageSlate/vendor/hayro" }
-hayro-syntax = { path = "../PageSlate/vendor/hayro-syntax" }
-hayro-cmap = { path = "../PageSlate/vendor/hayro-cmap" }
-hayro-postscript = { path = "../PageSlate/vendor/hayro-postscript" }
-hayro-jbig2 = { path = "../PageSlate/vendor/hayro-jbig2" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
 lopdf = { path = "../PageSlate/vendor/lopdf" }
 vello_common = { path = "../PageSlate/vendor/vello_common" }
 vello_cpu = { path = "../PageSlate/vendor/vello_cpu" }

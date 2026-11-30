@@ -56,6 +56,8 @@ struct Cache {
 
 pub struct PdfScreen {
     name: String,
+    /// This document's own page-scroller id (see `doc_screen::next_scroll_id`).
+    scroll_id: u64,
     /// Your name (app preference) for new comments and signatures.
     author: String,
     /// Paper to print on (File › Paper), portrait points; None = each page's own size.
@@ -87,6 +89,7 @@ pub struct PdfScreen {
 impl PdfScreen {
     fn blank_state(name: &str) -> Self {
         Self {
+            scroll_id: crate::doc_screen::next_scroll_id(),
             name: name.to_owned(),
             author: String::new(),
             print_paper: None,

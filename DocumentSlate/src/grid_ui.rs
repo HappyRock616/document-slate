@@ -81,6 +81,8 @@ pub struct GridScreen {
     doc: GridDoc,
     name: String,
     editing: bool,
+    /// The right "password to modify" was given (see `set_editing`).
+    modify_unlocked: bool,
     // ---- view
     zoom: f32,
     /// Scroll offset of the unfrozen part, sheet pixels.
@@ -139,7 +141,16 @@ pub struct GridScreen {
 
 impl GridScreen {
     pub fn open(name: &str, bytes: &[u8]) -> Result<Self, String> {
-        let doc = GridDoc::open_bytes(name, bytes)?;
+        Self::open_inner(name, bytes, None)
+    }
+
+    /// Open a password-protected (encrypted) workbook.
+    pub fn open_with_password(name: &str, bytes: &[u8], password: &str) -> Result<Self, String> {
+        Self::open_inner(name, bytes, Some(password))
+    }
+
+    fn open_inner(name: &str, bytes: &[u8], password: Option<&str>) -> Result<Self, String> {
+        let doc = GridDoc::open_bytes_with_password(name, bytes, password)?;
         let mut s = Self::with_doc(doc, name);
         if let Some(w) = s.doc.open_warnings().first() {
             s.toast = Some((w.clone(), -1.0));
@@ -158,6 +169,7 @@ impl GridScreen {
             doc,
             name: name.to_owned(),
             editing: false,
+            modify_unlocked: false,
             zoom: 1.0,
             scroll: Vec2::ZERO,
             velocity: Vec2::ZERO,
@@ -1204,6 +1216,20 @@ impl DocScreen for GridScreen {
         self.doc.set_author(if name.is_empty() { "Author" } else { name });
     }
     fn set_editing(&mut self, on: bool) {
+        // "Password to modify": viewing is free; editing waits for the right password.
+        if on && !self.modify_unlocked {
+            if let Some(who) = self.doc.modify_reserved_by() {
+                let by = if who.is_empty() { "its author".to_owned() } else { who };
+                crate::password_prompt::ask(
+                    crate::password_prompt::Purpose::Modify,
+                    "Password to edit",
+                    &format!("This spreadsheet is reserved by {by}. Enter the password to edit it, or cancel to keep viewing."),
+                    "Edit",
+                    None,
+                );
+                return;
+            }
+        }
         if !on {
             self.commit();
             self.editing_cell = None;
@@ -1211,6 +1237,15 @@ impl DocScreen for GridScreen {
             self.filter_menu = None;
         }
         self.editing = on;
+    }
+
+    fn password_entered(&mut self, password: &str) -> Result<(), String> {
+        if !self.doc.check_modify_password(password) {
+            return Err("That password isn't right.".into());
+        }
+        self.modify_unlocked = true;
+        self.set_editing(true);
+        Ok(())
     }
 
     fn show(&mut self, ui: &mut egui::Ui, cx: &ScreenCtx) {

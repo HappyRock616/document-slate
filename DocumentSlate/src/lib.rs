@@ -27,6 +27,7 @@ mod pdf_ui;
 mod home;
 mod links;
 mod paper;
+mod password_prompt;
 mod rebrand;
 #[allow(dead_code)] // upstream file, used partly
 mod icons;
@@ -69,6 +70,9 @@ pub struct SlateApp {
     /// A file that arrived ("Open with") while the open document has unsaved changes:
     /// (name, address, bytes). It waits here until the user chooses (see `incoming_prompt`).
     incoming: Option<(String, String, Vec<u8>)>,
+    /// A file that needs a password to open, set aside while the password card is up
+    /// (name, uri, bytes).
+    password_file: Option<(String, String, Vec<u8>)>,
     /// One-line message shown in the bar (errors, export results).
     status: String,
     /// Private app folder: settings.json, sample .docx, PDFs for printing.
@@ -144,6 +148,7 @@ impl SlateApp {
             discard_armed: false,
             pending_save: None,
             incoming: None,
+            password_file: None,
             status: String::new(),
             scratch,
             settings,
@@ -212,9 +217,19 @@ impl SlateApp {
 
     /// Show a document that arrived as bytes, and put it at the top of Recent.
     fn open_bytes(&mut self, name: &str, uri: &str, bytes: &[u8]) {
+        self.open_bytes_with(name, uri, bytes, None);
+    }
+
+    /// [`Self::open_bytes`], with the password for a password-protected file. A file that needs
+    /// one (and none or a wrong one was given) is set aside and the password card asks for it.
+    fn open_bytes_with(&mut self, name: &str, uri: &str, bytes: &[u8], password: Option<&str>) {
         let t = std::time::Instant::now();
         let tool = home::tool_for_file(name, bytes);
-        if let Some(opened) = doc_screen::open(tool, name, bytes) {
+        let opened = match password {
+            Some(pw) => doc_screen::open_with_password(tool, name, bytes, pw),
+            None => doc_screen::open(tool, name, bytes),
+        };
+        if let Some(opened) = opened {
             match opened {
                 Ok(mut s) => {
                     log::info!("opened {name} ({} KB) in {} ms", bytes.len() / 1024, t.elapsed().as_millis());
@@ -232,6 +247,16 @@ impl SlateApp {
                     self.bars = chrome::AutoHide::default(); // fresh viewer-bar timer for the new document
                     self.status = open_notice.unwrap_or_default();
                     self.settings.touch_recent(name, uri);
+                }
+                Err(e) if doc_screen::needs_password(&e) || (password.is_some() && e.to_lowercase().contains("password")) => {
+                    self.password_file = Some((name.to_owned(), uri.to_owned(), bytes.to_vec()));
+                    password_prompt::ask(
+                        password_prompt::Purpose::OpenFile,
+                        "Password needed",
+                        &format!("{name} is protected with a password. Enter it to open the file."),
+                        "Open",
+                        password.is_some().then_some("That password isn't right."),
+                    );
                 }
                 Err(e) => self.status = format!("Couldn't open {name}: {e}"),
             }
@@ -824,7 +849,7 @@ impl SlateApp {
         #[cfg(not(feature = "pdf"))]
         let ids_open = false;
         let in_subfolder = !self.has_doc() && !self.browse.sub.is_empty() && matches!(self.home_tab, home::HomeTab::Folder(_));
-        let want = self.has_doc() || self.app_home.is_some() || self.prefs.open || ids_open || links::is_open() || barcode_maker::is_open() || in_subfolder;
+        let want = self.has_doc() || self.app_home.is_some() || self.prefs.open || ids_open || links::is_open() || password_prompt::is_open() || barcode_maker::is_open() || in_subfolder;
         let Some(app) = self.android.clone() else { return };
         if self.back_handled_sent != Some(want) {
             match android_bridge::set_back_handled(&app, want) {
@@ -836,7 +861,7 @@ impl SlateApp {
             if self.incoming.take().is_some() {
                 return; // Back on the "open another file?" card = keep editing
             }
-            if links::back() || barcode_maker::back() {
+            if password_prompt::back() || links::back() || barcode_maker::back() {
                 return;
             }
             #[cfg(feature = "pdf")]
@@ -1509,6 +1534,22 @@ impl eframe::App for SlateApp {
             }
         }
         links::draw(ui.ctx(), inset, bottom_now);
+        password_prompt::draw(ui.ctx(), inset, bottom_now);
+        match password_prompt::take_answer() {
+            Some((password_prompt::Purpose::OpenFile, pw)) => {
+                if let (Some((name, uri, bytes)), Some(pw)) = (self.password_file.take(), pw) {
+                    self.open_bytes_with(&name, &uri, &bytes, Some(&pw));
+                }
+            }
+            Some((password_prompt::Purpose::Modify, Some(pw))) => {
+                if let Some(o) = self.other.as_mut() {
+                    if let Err(e) = o.password_entered(&pw) {
+                        password_prompt::retry(&e);
+                    }
+                }
+            }
+            _ => {}
+        }
         self.incoming_prompt(ui.ctx());
         if let Some(m) = links::take_message() {
             self.status = m;

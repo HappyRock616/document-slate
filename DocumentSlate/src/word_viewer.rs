@@ -140,6 +140,10 @@ pub struct WordViewer {
     /// Time (egui seconds) the caret last moved; it stays solid for a moment, then blinks.
     blink_from: f64,
     scroll_to_caret: bool,
+    /// Set when edit mode starts: move the caret into view instead of scrolling to it.
+    caret_to_view: bool,
+    /// This document's own page-scroller id (see `doc_screen::next_scroll_id`).
+    scroll_id: u64,
     /// Set by `show` each frame for the app's bars: tapped the page (viewer mode), scrolled,
     /// and the page under the middle of the screen (0-based).
     pub tapped: bool,
@@ -303,6 +307,8 @@ impl WordViewer {
             scrolled: false,
             current_page: 0,
             scroll_to_caret: false,
+            caret_to_view: false,
+            scroll_id: crate::doc_screen::next_scroll_id(),
             last_offset: 0.0,
             last_view_h: 0.0,
             fmt: serde_json::Value::Null,
@@ -621,7 +627,9 @@ impl WordViewer {
         if on {
             self.search_open = false;
             self.hits.clear();
-            self.scroll_to_caret = true;
+            // Stay on the page being read: the next frame moves the caret to the top of the
+            // screen (unless it's already in view) instead of scrolling back to the caret.
+            self.caret_to_view = true;
         }
         // Red spelling underlines only while editing; the viewer stays clean (like WPS).
         let _ = self.session.run("review.proofing", &serde_json::json!({ "value": on }));
@@ -823,6 +831,26 @@ impl WordViewer {
         let total_h = y;
         let total_w = (widest * scale + 2.0 * PAGE_GAP).max(view_w);
 
+        // Just switched to edit mode: if the caret is off screen, put it at the start of the first
+        // line visible near the top, so typing starts where the reader is (no jump to page 1).
+        if std::mem::take(&mut self.caret_to_view) && self.editing && view_h > 0.0 {
+            let (lo, hi) = (self.last_offset, self.last_offset + view_h);
+            let visible = self.layout.caret(&self.session.sel.focus).is_some_and(|c| {
+                let top = tops.get(c.page).copied().unwrap_or(0.0) + c.top * scale;
+                top >= lo && top + c.height * scale <= hi
+            });
+            if !visible {
+                let probe = lo + view_h * 0.15;
+                let page = tops.iter().rposition(|&t| t <= probe).unwrap_or(0);
+                if let Some(p) = self.layout.pages.get(page) {
+                    let y = ((probe - tops[page]) / scale).clamp(0.0, p.h);
+                    if let Some(pos) = self.layout.hit(page, p.w * 0.15, y, StoryRef::Body) {
+                        self.session.sel = Selection { anchor: pos.clone(), focus: pos };
+                        self.refresh_fmt(); // the Text tab shows this spot's font and size
+                    }
+                }
+            }
+        }
         let caret = if self.editing { self.layout.caret(&self.session.sel.focus) } else { None };
         // Something changed (typing, tap, command): restart the blink with the caret showing.
         if self.scroll_to_caret {
@@ -833,7 +861,7 @@ impl WordViewer {
         if self.editing && self.last_view_h > 0.0 && (view_h - self.last_view_h).abs() > 24.0 {
             self.scroll_to_caret = true;
         }
-        let mut area = egui::ScrollArea::both().auto_shrink(false);
+        let mut area = egui::ScrollArea::both().id_salt(("word-pages", self.scroll_id)).auto_shrink(false);
         if let Some((page, y)) = self.jump_to.take() {
             let target = tops.get(page).copied().unwrap_or(0.0) + y * scale - 16.0;
             area = area.vertical_scroll_offset(target.max(0.0));

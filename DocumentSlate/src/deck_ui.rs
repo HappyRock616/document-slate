@@ -70,6 +70,8 @@ enum Gesture {
 }
 
 pub struct DeckScreen {
+    /// This document's own page-scroller id (see `doc_screen::next_scroll_id`).
+    scroll_id: u64,
     name: String,
     pub(crate) doc: DeckDoc,
     editing: bool,
@@ -144,6 +146,7 @@ impl DeckScreen {
         // Missing fonts are normal on a phone (a similar font is used): not worth a message.
         let notices: Vec<String> = doc.take_messages().into_iter().filter(|m| !m.starts_with("Fonts not on this device")).collect();
         Self {
+            scroll_id: crate::doc_screen::next_scroll_id(),
             name: name.to_owned(),
             doc,
             editing: false,
@@ -344,7 +347,7 @@ impl DeckScreen {
         let (pw, ph) = (sw as f32 * scale, sh as f32 * scale);
         let total_h = GAP + n as f32 * (ph + GAP);
         let total_w = (pw + 2.0 * GAP).max(view_w);
-        let mut area = egui::ScrollArea::both().auto_shrink(false);
+        let mut area = egui::ScrollArea::both().id_salt(("deck-slides", self.scroll_id)).auto_shrink(false);
         if let Some(i) = self.jump_to.take() {
             area = area.vertical_scroll_offset((GAP + i as f32 * (ph + GAP) - GAP).max(0.0));
         }

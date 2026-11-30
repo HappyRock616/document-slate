@@ -433,7 +433,7 @@ impl PdfScreen {
         let total_h = y;
         let total_w = (widest * scale + 2.0 * PAGE_GAP).max(view_w);
 
-        let mut area = egui::ScrollArea::both().auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        let mut area = egui::ScrollArea::both().id_salt(("pdf-pages", self.scroll_id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let drawing = self.editing && self.e.tool.is_drag();
         if drawing || self.v.obj_drag.is_some() {
             area = area.scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });

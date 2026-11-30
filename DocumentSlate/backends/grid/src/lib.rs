@@ -262,6 +262,21 @@ impl GridDoc {
         GridDoc { session, name: name.to_string(), kind: SourceKind::New, original_xlsx: None, opened_counts: fidelity::ModelCounts::default(), warnings: Vec::new() }
     }
 
+    /// "Password to modify" (XLSX fileSharing): `Some(who reserved it)` when the workbook asks for
+    /// a password before it may be changed (the name may be empty). Viewing never needs it.
+    pub fn modify_reserved_by(&self) -> Option<String> {
+        let r = self.doc()?.wb.write_reservation.as_ref()?;
+        r.password.as_ref().map(|_| r.user_name.trim().to_string())
+    }
+
+    /// Is `password` the workbook's password to modify? (True when it has none.)
+    pub fn check_modify_password(&self, password: &str) -> bool {
+        match self.doc().and_then(|d| d.wb.write_reservation.as_ref()).and_then(|r| r.password.as_ref()) {
+            Some(hash) => hash.verify(password).unwrap_or(false),
+            None => true,
+        }
+    }
+
     /// The file name given when opening.
     pub fn name(&self) -> &str {
         &self.name
