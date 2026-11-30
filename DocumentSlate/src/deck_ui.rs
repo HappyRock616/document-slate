@@ -1153,6 +1153,9 @@ impl DocScreen for DeckScreen {
         self.pdf_layout = PdfLayout::Slides;
         self.doc.export_pdf(path, &opts)
     }
+    fn take_open_notice(&mut self) -> Option<String> {
+        (!self.notices.is_empty()).then(|| self.notices.drain(..).collect::<Vec<_>>().join(" · "))
+    }
     fn info_line(&mut self) -> String {
         let n = self.doc.slide_count();
         let (w, h) = self.doc.slide_size();

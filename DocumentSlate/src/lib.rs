@@ -222,6 +222,7 @@ impl SlateApp {
                     if self.settings.open_in_edit {
                         s.set_editing(true);
                     }
+                    let open_notice = s.take_open_notice();
                     self.tool = tool;
                     self.app_home = Some(tool);
                     self.viewer = None;
@@ -229,7 +230,7 @@ impl SlateApp {
                     self.current_uri = (!uri.is_empty()).then(|| uri.to_owned());
                     self.discard_armed = false;
                     self.bars = chrome::AutoHide::default(); // fresh viewer-bar timer for the new document
-                    self.status.clear();
+                    self.status = open_notice.unwrap_or_default();
                     self.settings.touch_recent(name, uri);
                 }
                 Err(e) => self.status = format!("Couldn't open {name}: {e}"),

@@ -103,6 +103,11 @@ pub trait DocScreen {
     fn info_line(&mut self) -> String {
         self.name().to_owned()
     }
+    /// Messages from opening the file (e.g. "old PowerPoint 97-2003 file"), shown once right
+    /// after it opens, in viewer or edit mode.
+    fn take_open_notice(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Open a non-Word file in its app's screen (None: not one of theirs, or that app is switched off).

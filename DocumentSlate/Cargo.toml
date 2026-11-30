@@ -1,6 +1,6 @@
 [package]
 name = "document_slate"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -76,7 +76,7 @@ hayro-jbig2 = { path = "../PageSlate/vendor/hayro-jbig2" }
 lopdf = { path = "../PageSlate/vendor/lopdf" }
 vello_common = { path = "../PageSlate/vendor/vello_common" }
 vello_cpu = { path = "../PageSlate/vendor/vello_cpu" }
-krilla = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b" }
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "7097741460d683b4ddf1ba78026e7759f2d5ee21" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }

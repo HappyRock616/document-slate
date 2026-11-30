@@ -325,9 +325,32 @@ pub fn paint_cells(p: &egui::Painter, geo: &Geo, e: &VpEntry, fx: bool, fy: bool
         if let Some((name, idx)) = &c.icon {
             let col = icon_color(name, *idx);
             let s = (r.height() * 0.32).min(7.0 * z);
-            p.circle_filled(pos2(r.left() + 3.0 * z + s, r.center().y), s, col);
+            let center = pos2(r.left() + 3.0 * z + s, r.center().y);
+            if name.contains("Arrows") {
+                paint_icon_arrow(p, center, s, icon_direction(name, *idx), col);
+            } else {
+                p.circle_filled(center, s, col);
+            }
         }
     }
+}
+
+/// Arrow direction for an arrow icon set: angle in radians, 0 = right, -PI/2 = up (screen y down).
+/// Lowest icon points down, highest up; the steps between are spread evenly (3Arrows: down,
+/// right, up; 5Arrows adds the two diagonals).
+fn icon_direction(set: &str, idx: usize) -> f32 {
+    let n = set.chars().next().and_then(|c| c.to_digit(10)).unwrap_or(3).max(2) as usize;
+    let t = idx.min(n - 1) as f32 / (n - 1) as f32;
+    std::f32::consts::FRAC_PI_2 - t * std::f32::consts::PI
+}
+
+/// A filled arrow (head + shaft) of radius `s` around `c`, pointing at `angle`.
+fn paint_icon_arrow(p: &egui::Painter, c: egui::Pos2, s: f32, angle: f32, col: Color32) {
+    let (sin, cos) = angle.sin_cos();
+    // Local shape pointing right, then rotated: head triangle and a shaft rectangle.
+    let pt = |x: f32, y: f32| c + vec2(x * cos - y * sin, x * sin + y * cos) * s;
+    p.add(PathShape::convex_polygon(vec![pt(1.0, 0.0), pt(0.05, -0.85), pt(0.05, 0.85)], col, Stroke::NONE));
+    p.add(PathShape::convex_polygon(vec![pt(0.1, -0.32), pt(0.1, 0.32), pt(-1.0, 0.32), pt(-1.0, -0.32)], col, Stroke::NONE));
 }
 
 /// A conditional-format icon as a coloured dot: low red, middle amber, high green.

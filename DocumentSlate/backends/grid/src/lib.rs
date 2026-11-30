@@ -363,7 +363,8 @@ impl GridDoc {
             wrap: style.align.wrap,
             merged: sh.merge_at(c).map(Area::from_range),
             comment: sh.comments.get(&c).map(|m| m.text.clone()),
-            link: sh.hyperlinks.get(&c).map(|h| h.target.clone()),
+            // Stored links and HYPERLINK(...) formula cells (engine helper, GridCraft v0.20.0).
+            link: gridcraft_engine::links::cell_link(wb, sheet, c).map(|h| h.target),
         })
     }
 

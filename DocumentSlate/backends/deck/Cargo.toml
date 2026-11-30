@@ -42,7 +42,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 #  - krilla: craft-pdf (PDF export) needs the storytold fork of this PDF writer.
 #  - epaint_default_fonts: only its last-resort font file (Ubuntu Light) is used. Pinned to the same
 #    egui fork rev (6d518fc) the main app uses, so the two never disagree.
-# NOTE: the main app (DocumentSlate/Cargo.toml) pins krilla at craft-libs rev 6e03f65 (WordSlate's);
+# NOTE: the main app (DocumentSlate/Cargo.toml) pins krilla at craft-libs rev 6e03f65 (WordSlate's, v0.19.1: 93dac78);
 # DeckSlate wants rev 63196e6. When this crate joins the app, one rev has to win - see the report.
 [patch.crates-io]
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "63196e66f3033a6623eb629af95a104d26986725", version = "=0.8.2" }

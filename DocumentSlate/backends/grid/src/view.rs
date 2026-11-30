@@ -330,7 +330,9 @@ fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut CfCache,
     let (style, cf_fill, data_bar, icon, hide_value) = resolved_style(wb, si, sh, c, cf);
     let fill = cf_fill.or_else(|| fill_rgb(wb, &style));
     let borders = merged_borders(wb, si, sh, c, merge, &style, cf);
-    let has_link = sh.hyperlinks.contains_key(&c);
+    // Stored links, or a HYPERLINK(...) formula (evaluated only for formula cells).
+    let has_link = sh.hyperlinks.contains_key(&c)
+        || (sh.cell(c).is_some_and(|x| x.formula.is_some()) && gridcraft_engine::links::cell_link(wb, si, c).is_some());
     let has_comment = sh.comments.contains_key(&c);
     if v == Value::Empty && fill.is_none() && borders.iter().all(Option::is_none) && data_bar.is_none() && !has_comment {
         return None;

@@ -1,0 +1,4 @@
+- Presentations: opens old PowerPoint 97-2003 files (.ppt, .pps, .pot). Edits save as a new .pptx copy.
+- Documents: typing in long documents is much faster with spell check on, and uses less memory. Table copy and paste, pictures in table cells and formatting after Backspace work better.
+- Spreadsheets: Excel conditional formats, tappable HYPERLINK cells, more chart types and safer saving.
+- Smaller app.

@@ -463,3 +463,16 @@ fn link_targets() {
     let sel = &doc.doc().unwrap().selection;
     assert_eq!(sel.ranges.last().map(|r| r.a1()), Some("D4".to_string()), "looking at a link moved the selection");
 }
+
+/// A HYPERLINK(...) formula cell is a link too (tap opens it), like a stored hyperlink;
+/// a scheme-less web address opens over https.
+#[test]
+fn hyperlink_formula_is_a_link() {
+    let mut doc = GridDoc::new_blank("hl.xlsx");
+    doc.set_cell(a("A1"), "=HYPERLINK(\"https://example.org/page\",\"Page\")").unwrap();
+    doc.set_cell(a("A2"), "=HYPERLINK(\"example.org\")").unwrap();
+    doc.set_cell(a("A3"), "=1+1").unwrap();
+    assert_eq!(doc.cell(0, a("A1")).unwrap().link.as_deref(), Some("https://example.org/page"));
+    assert_eq!(doc.cell(0, a("A2")).unwrap().link.as_deref(), Some("https://example.org"));
+    assert_eq!(doc.cell(0, a("A3")).unwrap().link, None);
+}
