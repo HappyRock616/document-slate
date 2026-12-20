@@ -87,6 +87,11 @@ android {
     // Release uses the size-optimised library that build-release.ps1 puts in
     // android/release-jniLibs/ instead (a build-type folder wins over src/main).
     sourceSets {
+        // The OCR models (two ONNX files, ~12 MB) are kept once, in DocumentSlate/assets/models,
+        // and packaged at the root of the APK's assets (the app opens them by file name).
+        getByName("main") {
+            assets.directories.add("../../assets/models")
+        }
         getByName("release") {
             jniLibs.directories.add("../release-jniLibs")
         }

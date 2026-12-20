@@ -93,9 +93,13 @@ pub enum HomeTab {
     Folder(Folder),
 }
 
-/// File types each app opens (Recent on an app's screen only lists these).
+/// File types each app opens (Recent on an app's screen only lists these). Scan Slate takes
+/// pictures and PDFs (a PDF's picture-only pages get cleaned and read).
 pub fn belongs(tool: Tool, name: &str) -> bool {
-    tool_for(name) == tool
+    match tool {
+        Tool::Scan => matches!(tool_for(name), Tool::Scan | Tool::Page),
+        _ => tool_for(name) == tool,
+    }
 }
 
 /// Which app a file belongs to, by extension (decides the badge colour and letter).
@@ -105,6 +109,8 @@ pub fn tool_for(name: &str) -> Tool {
         "xlsx" | "xlsm" | "xltx" | "xltm" | "xlsb" | "xls" | "ods" | "csv" | "tsv" => Tool::Grid,
         "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" | "ppt" | "odp" => Tool::Deck,
         "pdf" => Tool::Page,
+        // Photos go to the scanner (they become a straightened, searchable PDF).
+        "jpg" | "jpeg" | "png" | "webp" | "heic" => Tool::Scan,
         // Everything else goes to Word Slate: its engine opens Word, OpenDocument, RTF, HTML,
         // Markdown, LaTeX… and any other text file as plain text (.json, .log, .csv-like…).
         _ => Tool::Word,
@@ -152,6 +158,7 @@ fn badge_letter(tool: Tool) -> &'static str {
         Tool::Grid => "G",
         Tool::Deck => "D",
         Tool::Page => "P",
+        Tool::Scan => "S",
     }
 }
 
@@ -326,18 +333,33 @@ fn new_bar(ui: &mut egui::Ui, tool: Tool, width: f32, p: &theme::Palette) -> boo
     let c = rect.left_center() + egui::vec2(40.0, 0.0);
     painter.circle_filled(c, 24.0, accent);
     let s = egui::Stroke::new(4.0, theme::ON_ACCENT);
-    painter.line_segment([c - egui::vec2(10.0, 0.0), c + egui::vec2(10.0, 0.0)], s);
-    painter.line_segment([c - egui::vec2(0.0, 10.0), c + egui::vec2(0.0, 10.0)], s);
+    if tool == Tool::Scan {
+        camera_glyph(painter, c, theme::ON_ACCENT);
+    } else {
+        painter.line_segment([c - egui::vec2(10.0, 0.0), c + egui::vec2(10.0, 0.0)], s);
+        painter.line_segment([c - egui::vec2(0.0, 10.0), c + egui::vec2(0.0, 10.0)], s);
+    }
     let x = rect.left() + 80.0;
-    painter.text(egui::pos2(x, rect.center().y - 10.0), egui::Align2::LEFT_CENTER, format!("New {}", tool.name()), theme::brand_font(22.0), p.text);
+    let title = if tool == Tool::Scan { "Scan with camera".to_owned() } else { format!("New {}", tool.name()) };
+    painter.text(egui::pos2(x, rect.center().y - 10.0), egui::Align2::LEFT_CENTER, title, theme::brand_font(22.0), p.text);
     let sub = match tool {
         Tool::Word => "Blank document",
         Tool::Grid => "Blank spreadsheet",
         Tool::Deck => "Blank presentation",
         Tool::Page => "Blank PDF",
+        Tool::Scan => "Or pick a picture or PDF below",
     };
     painter.text(egui::pos2(x + 1.0, rect.center().y + 15.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(13.0), p.text.gamma_multiply(0.65));
     resp.clicked()
+}
+
+/// A camera: body, lens and the bump on top, centered on `c`.
+fn camera_glyph(painter: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
+    let body = egui::Rect::from_center_size(c + egui::vec2(0.0, 2.0), egui::vec2(26.0, 18.0));
+    painter.rect_stroke(body, 4.0, egui::Stroke::new(2.5, color), egui::StrokeKind::Middle);
+    let bump = egui::Rect::from_min_max(egui::pos2(c.x - 6.0, body.top() - 4.5), egui::pos2(c.x + 4.0, body.top()));
+    painter.rect_filled(bump, 1.5, color);
+    painter.circle_stroke(body.center(), 5.0, egui::Stroke::new(2.5, color));
 }
 
 /// One app bar: rounded bar in the app's colour, the name in Audiowide (charcoal, black outline),
@@ -509,6 +531,17 @@ fn glyph(painter: &egui::Painter, rect: egui::Rect, tool: Tool, fg: egui::Color3
                 vec![(75.0, 101.0), (75.0, 119.0)],
                 vec![(57.0, 123.0), (93.0, 123.0)],
                 vec![(43.0, 87.0), (61.0, 71.0), (78.0, 80.0), (107.0, 57.0)],
+            ];
+        }
+        Tool::Scan => {
+            // Viewfinder corners around a page, with the scan line across it.
+            lines = vec![
+                vec![(29.0, 53.0), (29.0, 33.0), (49.0, 33.0)],
+                vec![(101.0, 33.0), (121.0, 33.0), (121.0, 53.0)],
+                vec![(121.0, 97.0), (121.0, 117.0), (101.0, 117.0)],
+                vec![(49.0, 117.0), (29.0, 117.0), (29.0, 97.0)],
+                vec![(57.0, 49.0), (93.0, 49.0), (93.0, 101.0), (57.0, 101.0), (57.0, 49.0)],
+                vec![(41.0, 75.0), (109.0, 75.0)],
             ];
         }
         Tool::Page => {

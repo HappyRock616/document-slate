@@ -35,6 +35,9 @@ pub struct Settings {
     pub spell_lang: String,
     /// Your name on comments and tracked changes (empty = the engine's default).
     pub author: String,
+    /// Files switched by hand between Word Slate's code and document views: (address or name,
+    /// code view on). Only choices that differ from the file type's default are kept.
+    pub views: Vec<(String, bool)>,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -49,6 +52,7 @@ impl Default for Settings {
             keep_recent: true,
             spell_lang: "en-US".into(),
             author: String::new(),
+            views: Vec::new(),
             path: PathBuf::new(),
         }
     }
@@ -92,6 +96,21 @@ impl Settings {
     /// Empty the Recent list.
     pub fn clear_recent(&mut self) {
         self.recent.clear();
+        self.save();
+    }
+
+    /// Code or document view chosen by hand for this file (None: the file type's default).
+    pub fn view_choice(&self, key: &str) -> Option<bool> {
+        self.views.iter().find(|(k, _)| k == key).map(|(_, c)| *c)
+    }
+
+    /// Remember a code/document choice; `default` is what the file type opens in anyway.
+    pub fn set_view_choice(&mut self, key: &str, code: bool, default: bool) {
+        self.views.retain(|(k, _)| k != key);
+        if code != default {
+            self.views.insert(0, (key.to_owned(), code));
+            self.views.truncate(200);
+        }
         self.save();
     }
 

@@ -25,22 +25,47 @@ pub struct ImeBridge {
     /// egui widget that had keyboard focus last frame (`None` = the document editors).
     focus: Option<egui::Id>,
     settle_until: Option<std::time::Instant>,
+    /// Code mode: no autocorrect, suggestions or capitals.
+    plain: bool,
 }
 
 impl ImeBridge {
     pub fn new(app: AndroidApp) -> Self {
-        // Ask for a normal multi-line text keyboard with autocorrect and sentence caps.
-        app.set_ime_editor_info(
+        let bridge = Self { app, last: String::new(), focus: None, settle_until: None, plain: false };
+        bridge.apply_input_type();
+        bridge.app.set_text_input_state(TextInputState::default());
+        bridge
+    }
+
+    /// Normal text: a multi-line keyboard with autocorrect and sentence caps. Plain (code): a
+    /// multi-line keyboard without suggestions, autocorrect or capitals.
+    fn apply_input_type(&self) {
+        let kind = if self.plain {
+            // Gboard ignores NO_SUGGESTIONS on its own; the "visible password" variation is what
+            // code editors use to really turn off suggestions, autocorrect and word learning.
+            InputType::TYPE_CLASS_TEXT
+                | InputType::TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                | InputType::TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        } else {
             InputType::TYPE_CLASS_TEXT
                 | InputType::TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType::TYPE_TEXT_FLAG_AUTO_CORRECT
-                | InputType::TYPE_TEXT_FLAG_CAP_SENTENCES,
-            TextInputAction::None,
-            ImeOptions::IME_FLAG_NO_FULLSCREEN,
-        );
-        let bridge = Self { app, last: String::new(), focus: None, settle_until: None };
-        bridge.app.set_text_input_state(TextInputState::default());
-        bridge
+                | InputType::TYPE_TEXT_FLAG_CAP_SENTENCES
+        };
+        self.app.set_ime_editor_info(kind, TextInputAction::None, ImeOptions::IME_FLAG_NO_FULLSCREEN);
+    }
+
+    /// Switch between the normal and the plain (code) keyboard.
+    pub fn set_plain(&mut self, on: bool) {
+        if self.plain != on {
+            self.plain = on;
+            self.apply_input_type();
+            self.reset_and_settle();
+            if let Err(e) = crate::android_bridge::restart_ime(&self.app) {
+                log::warn!("restartIme: {e}");
+            }
+        }
     }
 
     /// Empty the shadow buffer (e.g. after the user taps somewhere else in the text).

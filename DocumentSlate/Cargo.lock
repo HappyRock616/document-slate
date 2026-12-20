@@ -2833,6 +2833,7 @@ dependencies = [
  "jni 0.21.1",
  "log",
  "lopdf",
+ "regex",
  "serde",
  "serde_json",
  "slate-barcode",
@@ -8236,7 +8237,9 @@ dependencies = [
 name = "slate-pdf"
 version = "0.1.0"
 dependencies = [
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=0a6e42b80bfd586aee6ee1144aa98cf1ea37a844)",
  "pdfcraft-engine",
+ "pdfcraft-export",
  "pdfcraft-render",
 ]
 

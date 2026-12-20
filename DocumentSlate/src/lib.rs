@@ -14,6 +14,7 @@ mod browse;
 #[cfg(target_os = "android")]
 mod android_ime;
 mod chrome;
+mod code_ui;
 #[cfg(feature = "deck")]
 mod deck_ui;
 #[cfg(feature = "pdf")]
@@ -24,6 +25,12 @@ mod edit_bar;
 mod grid_ui;
 #[cfg(feature = "pdf")]
 mod pdf_ui;
+#[cfg(feature = "pdf")]
+mod ocr_models;
+#[cfg(feature = "pdf")]
+mod scan_ui;
+#[cfg(feature = "pdf")]
+mod vcard;
 mod home;
 mod links;
 mod paper;
@@ -224,8 +231,19 @@ impl SlateApp {
     /// one (and none or a wrong one was given) is set aside and the password card asks for it.
     fn open_bytes_with(&mut self, name: &str, uri: &str, bytes: &[u8], password: Option<&str>) {
         let t = std::time::Instant::now();
-        let tool = home::tool_for_file(name, bytes);
+        // Scan Slate's own screen opens pictures and PDFs in the scanner.
+        let tool = match self.app_home {
+            Some(theme::Tool::Scan) if self.other.is_none() && self.viewer.is_none() && home::belongs(theme::Tool::Scan, name) => theme::Tool::Scan,
+            _ => home::tool_for_file(name, bytes),
+        };
+        // Source files (.json, .py, .bat…) open in Word Slate's code view; the user's own switch
+        // for this file wins over the file type's default.
+        let code_view = password.is_none()
+            && tool == theme::Tool::Word
+            && code_ui::can_show_as_code(bytes)
+            && self.settings.view_choice(if uri.is_empty() { name } else { uri }).unwrap_or_else(|| code_ui::opens_as_code(name));
         let opened = match password {
+            _ if code_view => Some(Ok(Box::new(code_ui::CodeScreen::open(name, bytes)) as Box<dyn doc_screen::DocScreen>)),
             Some(pw) => doc_screen::open_with_password(tool, name, bytes, pw),
             None => doc_screen::open(tool, name, bytes),
         };
@@ -445,6 +463,53 @@ impl SlateApp {
     fn doc_name(&self) -> String {
         self.viewer.as_ref().map(|v| v.name.clone()).or_else(|| self.other.as_ref().map(|o| o.name().to_owned())).unwrap_or_default()
     }
+    /// Word Slate's code/document switch: Some(true) = the code view is showing, Some(false) =
+    /// a text file in the document view, None = no switch (not a text file, or another app).
+    fn code_view_state(&mut self) -> Option<bool> {
+        if let Some(o) = self.other.as_mut() {
+            return o.as_code().map(|_| true);
+        }
+        self.viewer.as_ref().filter(|v| code_ui::can_show_as_code(v.file_bytes())).map(|_| false)
+    }
+
+    /// Move the open file between the code view and the document view (same file, same mode).
+    fn toggle_code_view(&mut self) {
+        if self.doc_dirty() {
+            self.status = "Save or undo your changes first, then switch views".into();
+            return;
+        }
+        let editing = self.doc_editing();
+        let (name, bytes, to_code) = if let Some(c) = self.other.as_mut().and_then(|o| o.as_code()) {
+            (doc_screen::DocScreen::name(c).to_owned(), c.file_bytes().to_vec(), false)
+        } else if let Some(v) = self.viewer.as_ref() {
+            (v.name.clone(), v.file_bytes().to_vec(), true)
+        } else {
+            return;
+        };
+        if to_code {
+            let mut c = code_ui::CodeScreen::open(&name, &bytes);
+            doc_screen::DocScreen::set_editing(&mut c, editing);
+            self.viewer = None;
+            self.other = Some(Box::new(c));
+        } else {
+            match word_viewer::WordViewer::open_bytes(&name, &bytes) {
+                Ok(mut v) => {
+                    v.apply_prefs(&self.settings.spell_lang, &self.settings.author, false);
+                    v.set_editing(editing);
+                    self.other = None;
+                    self.viewer = Some(v);
+                }
+                Err(e) => {
+                    self.status = format!("Couldn't show {name} as a document: {e}");
+                    return;
+                }
+            }
+        }
+        let key = self.current_uri.clone().unwrap_or_else(|| name.clone());
+        self.settings.set_view_choice(&key, to_code, code_ui::opens_as_code(&name));
+        self.discard_armed = false;
+    }
+
     fn screen_ctx(&self) -> doc_screen::ScreenCtx {
         doc_screen::ScreenCtx { accent: self.tool.accent(), dark: self.mode == theme::Mode::Dark, scratch: self.scratch.clone(), top_inset: 0.0, bottom_inset: 0.0 }
     }
@@ -653,7 +718,10 @@ impl SlateApp {
                         o.mark_saved(&name, &tmp);
                     }
                     self.current_uri = Some(uri.clone());
-                    self.tool = home::tool_for(&name);
+                    // The scanner stays the scanner when its pages are saved as Word, a contact…
+                    if self.other.as_ref().is_none_or(|o| o.tool() != theme::Tool::Scan) {
+                        self.tool = home::tool_for(&name);
+                    }
                     self.settings.touch_recent(&name, &uri);
                     self.discard_armed = false;
                 }
@@ -691,6 +759,38 @@ impl SlateApp {
                 }
             }
             edit_bar::FileAction::Status(s) => self.status = s,
+            edit_bar::FileAction::TakePhoto => {
+                #[cfg(target_os = "android")]
+                if let Some(app) = self.android.as_ref() {
+                    if let Err(e) = android_bridge::take_photo(app) {
+                        self.status = format!("Camera failed: {e}");
+                    }
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    self.status = "Desktop: open a photo file to scan it (no camera here)".into();
+                }
+            }
+            edit_bar::FileAction::PickScanFiles => {
+                #[cfg(target_os = "android")]
+                if let Some(app) = self.android.as_ref() {
+                    if let Err(e) = android_bridge::pick_scan_files(app) {
+                        self.status = format!("File picker failed: {e}");
+                    }
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    // Desktop test hook: DS_PICK="a.jpg;b.pdf" stands in for the picker.
+                    match std::env::var("DS_PICK") {
+                        Ok(list) => {
+                            if let Some(o) = self.other.as_mut() {
+                                list.split(';').filter(|p| !p.is_empty()).for_each(|p| o.picked_image(p));
+                            }
+                        }
+                        Err(_) => self.status = "Desktop: set DS_PICK to files to import (no file picker here)".into(),
+                    }
+                }
+            }
             edit_bar::FileAction::PickImage => {
                 #[cfg(target_os = "android")]
                 if let Some(app) = self.android.as_ref() {
@@ -980,6 +1080,8 @@ impl SlateApp {
         let title = self.doc_name();
         let (dark_on, read_on) = self.viewer.as_ref().map_or((false, false), |v| (v.dark_page, v.read_mode));
         let other_menu = self.other.as_ref().map(|o| o.view_menu());
+        let has_ocr = self.other.as_ref().is_some_and(|o| o.has_ocr());
+        let code_view = self.code_view_state();
         let mut other_act: Option<&'static str> = None;
         let mut menu_open = false;
         egui::Area::new(egui::Id::unique("viewer-top-bar")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
@@ -988,7 +1090,7 @@ impl SlateApp {
                 .fill(accent)
                 .corner_radius(16)
                 .shadow(egui::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(70) })
-                .inner_margin(egui::Margin::symmetric(4, 4));
+                .inner_margin(egui::Margin { left: 4, right: 4, top: 4, bottom: 8 });
             frame.show(ui, |ui| {
                 ui.set_width(width - 8.0);
                 ui.horizontal(|ui| {
@@ -997,15 +1099,17 @@ impl SlateApp {
                     if chrome::bar_button(ui, "chevronLeft", "Back", fg).clicked() {
                         act = Some("back");
                     }
-                    // Title next to Back, taking whatever room the four icons leave.
-                    let title_w = (ui.available_width() - 5.0 * chrome::TOUCH - 8.0).max(40.0);
+                    // Title next to Back, taking the whole row up to ⋮ (the actions have their own row).
+                    let switch_w = if code_view.is_some() { chrome::MODE_SWITCH_W } else { 0.0 };
+                    let title_w = (ui.available_width() - chrome::TOUCH - switch_w - 4.0).max(40.0);
                     ui.allocate_ui_with_layout(egui::vec2(title_w, chrome::TOUCH), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_width(title_w);
                         ui.add(egui::Label::new(egui::RichText::new(&title).color(fg).size(16.0).strong()).truncate());
                     });
-                    for (icon, hint, id) in [("search", "Search", "search"), ("share", "Share", "share"), ("print", "Print", "print"), ("draw", "Edit", "edit")] {
-                        if chrome::bar_button(ui, icon, hint, fg).clicked() {
-                            act = Some(id);
+                    // Word Slate: code/document switch.
+                    if let Some(on) = code_view {
+                        if chrome::mode_switch(ui, on, accent).clicked() {
+                            act = Some("codeview");
                         }
                     }
                     // ⋮ More: view options.
@@ -1034,6 +1138,31 @@ impl SlateApp {
                         }
                     }).is_some();
                 });
+                // Action row: full-color icons with a label under each, and a big Edit pill.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let accent2 = Color32::from_rgb(0xE0, 0x9A, 0x10);
+                    let mut buttons = vec![
+                        ("search", "Search", "search", chrome::action::SEARCH),
+                        ("share", "Share", "share", chrome::action::SHARE),
+                        ("print", "Print", "print", chrome::action::PRINT),
+                    ];
+                    if has_ocr {
+                        buttons.push(("alignText", "OCR", "ocr", chrome::action::OCR));
+                    }
+                    // Leave the Edit pill at least 100 points; the labeled buttons share the rest.
+                    let room = ui.available_width() - 100.0;
+                    let w = (room / buttons.len() as f32).clamp(54.0, 66.0);
+                    for (icon, label, id, color) in buttons {
+                        if chrome::labeled_bar_button(ui, icon, label, color, accent2, w).clicked() {
+                            act = Some(id);
+                        }
+                    }
+                    let edit_w = (ui.available_width() - 2.0).max(96.0);
+                    if chrome::edit_pill(ui, "Edit", accent, edit_w).clicked() {
+                        act = Some("edit");
+                    }
+                });
             });
         });
         self.bar_menu_open = menu_open;
@@ -1042,6 +1171,11 @@ impl SlateApp {
         if act.is_some() || other_act.is_some() {
             ctx.request_repaint();
         }
+        if act == Some("codeview") {
+            self.toggle_code_view();
+            self.bars.show(ctx.input(|i| i.time));
+            return;
+        }
         if let (Some(id), Some(o)) = (other_act, self.other.as_mut()) {
             o.view_action(id);
         }
@@ -1049,6 +1183,7 @@ impl SlateApp {
             match act {
                 Some("search") => o.toggle_search(),
                 Some("edit") => o.set_editing(true),
+                Some("ocr") => o.view_action("ocr"),
                 _ => {}
             }
         }
@@ -1091,8 +1226,8 @@ impl SlateApp {
         let Some(list) = self.outline.clone() else { return };
         let screen = ctx.content_rect();
         let width = (screen.width() - 16.0).min(560.0);
-        let height = (screen.height() - inset - 96.0).max(200.0);
-        let pos = egui::pos2(screen.center().x - width / 2.0, inset + 72.0);
+        let height = (screen.height() - inset - 50.0 - chrome::TOUCH - chrome::ACTION_ROW).max(200.0);
+        let pos = egui::pos2(screen.center().x - width / 2.0, inset + 26.0 + chrome::TOUCH + chrome::ACTION_ROW);
         let p = self.mode.palette();
         let mut go = None;
         let mut close = false;
@@ -1154,6 +1289,15 @@ impl SlateApp {
                         o.set_editing(false);
                     }
                     return;
+                }
+                // Word Slate: code/document switch next to Done.
+                let code = self.code_view_state();
+                if let Some(on) = code {
+                    if chrome::mode_switch(ui, on, self.tool.accent()).clicked() {
+                        self.toggle_code_view();
+                        ui.ctx().request_repaint();
+                        return;
+                    }
                 }
                 let title = format!("{}{}", if self.doc_dirty() { "* " } else { "" }, self.doc_name());
                 let title_w = (ui.available_width() - 3.0 * chrome::TOUCH - 4.0).max(40.0);
@@ -1377,7 +1521,7 @@ impl eframe::App for SlateApp {
             if tapped {
                 self.bars.toggle(now);
             }
-            self.bars.pinned = searching || !self.status.is_empty() || self.outline.is_some() || self.bar_menu_open;
+            self.bars.pinned = searching || !self.status.is_empty() || self.outline.is_some() || self.bar_menu_open || self.other.as_ref().is_some_and(|o| o.busy());
             let vis = self.bars.update(&ctx, scrolled);
             self.viewer_bar(&ctx, inset, vis);
             self.outline_sheet(&ctx, inset);
@@ -1385,7 +1529,7 @@ impl eframe::App for SlateApp {
             if searching {
                 let screen = ctx.content_rect();
                 let width = (screen.width() - 16.0).min(720.0);
-                let pos = egui::pos2(screen.center().x - width / 2.0, inset + 72.0);
+                let pos = egui::pos2(screen.center().x - width / 2.0, inset + 26.0 + chrome::TOUCH + chrome::ACTION_ROW);
                 let surface = self.mode.palette().surface;
                 if let Some(v) = self.viewer.as_mut() {
                     egui::Area::new(egui::Id::unique("viewer-search")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
@@ -1563,6 +1707,14 @@ impl eframe::App for SlateApp {
         // only show on the next frame, and egui otherwise waits for the next input event.
         if ui.ctx().input(|i| i.pointer.any_released()) {
             ui.ctx().request_repaint();
+        }
+        // Code view: a keyboard without autocorrect or capitals.
+        #[cfg(target_os = "android")]
+        {
+            let plain = self.other.as_ref().is_some_and(|o| o.plain_keyboard());
+            if let Some(ime) = self.ime.as_mut() {
+                ime.set_plain(plain);
+            }
         }
         // The keyboard bridge is polled, so keep frames coming while a text box has focus.
         if ui.ctx().memory(|m| m.focused().is_some()) {

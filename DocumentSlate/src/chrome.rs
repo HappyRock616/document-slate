@@ -36,6 +36,69 @@ pub fn bar_button(ui: &mut egui::Ui, name: &str, hint: &str, fg: Color32) -> egu
     resp.on_hover_text(hint)
 }
 
+/// Word Slate's code/document switch for the accent bars: a two-part pill, `</>` (code) and a
+/// page (document), the active half filled white. A tap anywhere switches.
+pub const MODE_SWITCH_W: f32 = 84.0;
+pub fn mode_switch(ui: &mut egui::Ui, code_on: bool, app: Color32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(MODE_SWITCH_W, TOUCH), Sense::click());
+    let pill = Rect::from_center_size(r.center(), egui::vec2(MODE_SWITCH_W - 6.0, 34.0));
+    let p = ui.painter();
+    let fg = crate::theme::ON_ACCENT;
+    p.rect_stroke(pill, 17.0, egui::Stroke::new(1.5, fg.gamma_multiply(0.85)), egui::StrokeKind::Inside);
+    let half_w = pill.width() / 2.0;
+    let left = Rect::from_min_size(pill.min, egui::vec2(half_w, pill.height()));
+    let right = Rect::from_min_size(egui::pos2(pill.center().x, pill.top()), egui::vec2(half_w, pill.height()));
+    let on = if code_on { left } else { right };
+    let fill = if resp.is_pointer_button_down_on() { Color32::from_gray(225) } else { Color32::WHITE };
+    p.rect_filled(on.shrink(2.5), 15.0, fill);
+    let (code_c, doc_c) = if code_on { (app, fg) } else { (fg, app) };
+    p.text(left.center(), egui::Align2::CENTER_CENTER, "</>", egui::FontId::monospace(14.0), code_c);
+    icons::paint(p, Rect::from_center_size(right.center(), Vec2::splat(20.0)), "file", doc_c, doc_c);
+    resp.on_hover_text(if code_on { "Code view (tap for the document view)" } else { "Document view (tap for the code view)" })
+}
+
+/// Icon colors of the viewer bar's actions (drawn on white discs over the app color).
+pub mod action {
+    use eframe::egui::Color32;
+    pub const SEARCH: Color32 = Color32::from_rgb(0x4A, 0x5B, 0xD4);
+    pub const SHARE: Color32 = Color32::from_rgb(0x1E, 0x90, 0x82);
+    pub const PRINT: Color32 = Color32::from_rgb(0x4E, 0x5D, 0x6C);
+    pub const OCR: Color32 = Color32::from_rgb(0x7A, 0x4C, 0xC2);
+}
+
+/// Height of the viewer bar's action row (labeled buttons under the title row).
+pub const ACTION_ROW: f32 = 58.0;
+
+/// Viewer-bar action: a full-color icon on a white disc with a short white label under it.
+/// `color` draws the icon's line work, `accent` its highlights.
+pub fn labeled_bar_button(ui: &mut egui::Ui, name: &str, label: &str, color: Color32, accent: Color32, w: f32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, ACTION_ROW), Sense::click());
+    let p = ui.painter();
+    let down = resp.is_pointer_button_down_on();
+    let c = egui::pos2(r.center().x, r.top() + 20.0);
+    p.circle_filled(c, 17.0, if down { Color32::from_gray(225) } else { Color32::WHITE });
+    icons::paint(p, Rect::from_center_size(c, Vec2::splat(22.0)), name, color, accent);
+    p.text(egui::pos2(r.center().x, r.bottom() - 9.0), egui::Align2::CENTER_CENTER, label, crate::theme::semibold(12.0), crate::theme::ON_ACCENT);
+    resp.on_hover_text(label)
+}
+
+/// The viewer bar's Edit button: a white pill with the app-colored pencil and a bold "Edit",
+/// the most prominent thing on the bar.
+pub fn edit_pill(ui: &mut egui::Ui, label: &str, app: Color32, w: f32) -> egui::Response {
+    let (row, resp) = ui.allocate_exact_size(egui::vec2(w, ACTION_ROW), Sense::click());
+    let r = Rect::from_center_size(row.center(), egui::vec2(w - 8.0, 44.0));
+    let p = ui.painter();
+    let down = resp.is_pointer_button_down_on();
+    p.rect_filled(r, 22.0, if down { Color32::from_gray(225) } else { Color32::WHITE });
+    let font = crate::theme::semibold(17.0);
+    let galley = p.layout_no_wrap(label.to_owned(), font, app);
+    let total = 26.0 + 8.0 + galley.size().x;
+    let x0 = r.center().x - total / 2.0;
+    icons::paint(p, Rect::from_center_size(egui::pos2(x0 + 13.0, r.center().y), Vec2::splat(26.0)), "pencil", app, Color32::from_rgb(0xE0, 0x9A, 0x10));
+    p.galley(egui::pos2(x0 + 34.0, r.center().y - galley.size().y / 2.0), galley, app);
+    resp.on_hover_text(label)
+}
+
 /// A tool-row button: icon with a short label under it (56×60). `on` = active (e.g. Bold at
 /// the caret), shown with a tinted rounded background.
 pub fn tool(ui: &mut egui::Ui, name: &str, label: &str, on: bool, accent: Color32) -> egui::Response {

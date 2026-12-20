@@ -129,9 +129,9 @@ pub(super) struct View {
     pub clear_textures: bool,
     pub zoom: f32,
     pub night: bool,
-    last_offset: f32,
+    pub(super) last_offset: f32,
     last_view_h: f32,
-    set_offset: Option<f32>,
+    pub(super) set_offset: Option<f32>,
     /// Scroll so that (page, y in points) is at the top.
     pub jump_to: Option<(usize, f32)>,
     pub current_page: usize,
@@ -149,6 +149,8 @@ pub(super) struct View {
     pub current: usize,
     pub focus_search: bool,
     jump: bool,
+    /// Scanner beams over pages being read (Scan Slate): (page, how far down, 0..1).
+    pub beams: Vec<(usize, f32)>,
 }
 
 impl Default for View {
@@ -182,6 +184,7 @@ impl Default for View {
             current: 0,
             focus_search: false,
             jump: false,
+            beams: Vec::new(),
         }
     }
 }
@@ -203,6 +206,39 @@ impl View {
         self.thumbs = (0..n).map(|_| None).collect();
         self.thumb_flight = vec![None; n];
     }
+}
+
+/// The scanner beam: a red line across the page with a soft glow, `at` of the way down, and a
+/// faint red wash over the part already read.
+fn draw_beam(painter: &egui::Painter, page: Rect, at: f32) {
+    let y = page.top() + page.height() * at.clamp(0.0, 1.0);
+    let (l, r) = (page.left(), page.right());
+    let red = |a: u8| Color32::from_rgba_unmultiplied(229, 57, 53, a);
+    // A vertical gradient from alpha `a0` at y0 to `a1` at y1, kept on the page.
+    let band = |y0: f32, a0: u8, y1: f32, a1: u8| {
+        let (t, b) = (y0.min(y1).max(page.top()), y0.max(y1).min(page.bottom()));
+        if b - t < 0.5 {
+            return;
+        }
+        let at = |yy: f32| {
+            let k = if (y1 - y0).abs() < f32::EPSILON { 0.0 } else { (yy - y0) / (y1 - y0) };
+            (a0 as f32 + (a1 as f32 - a0 as f32) * k).round() as u8
+        };
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(egui::pos2(l, t), red(at(t)));
+        mesh.colored_vertex(egui::pos2(r, t), red(at(t)));
+        mesh.colored_vertex(egui::pos2(r, b), red(at(b)));
+        mesh.colored_vertex(egui::pos2(l, b), red(at(b)));
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+    };
+    // A faint wash over what was just read, then the glow around the line.
+    band(y - 90.0, 0, y - 12.0, 30);
+    band(y - 12.0, 30, y, 140);
+    band(y, 140, y + 12.0, 0);
+    painter.line_segment([egui::pos2(l, y), egui::pos2(r, y)], Stroke::new(2.0, Color32::from_rgb(244, 67, 54)));
+    painter.line_segment([egui::pos2(l, y), egui::pos2(r, y)], Stroke::new(0.8, Color32::from_rgb(255, 205, 200)));
 }
 
 fn to_rect(r: &ViewRect) -> Rect {
@@ -485,6 +521,9 @@ impl PdfScreen {
                     painter.image(t.tex.id(), screen, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
                 }
                 self.page_overlays(ui, i, screen, scale, accent);
+                if let Some(&(_, at)) = self.v.beams.iter().find(|b| b.0 == i) {
+                    draw_beam(ui.painter(), screen, at);
+                }
             }
 
             // ---- touch

@@ -82,11 +82,15 @@ pub enum FileAction {
     Status(String),
     /// Insert › Picture: open Android's image picker (the picture is inserted when it arrives).
     PickImage,
+    /// Scan Slate: pick saved pictures and PDFs to scan.
+    PickScanFiles,
     /// A copy in the document's own format through "save to", named "<name><suffix>.<ext>"
     /// (e.g. " (signed)"). `adopt`: the copy becomes the open document.
     SaveCopy { suffix: &'static str, adopt: bool },
     /// Insert › Barcode: open the barcode maker (the picture is inserted when it's made).
     InsertBarcode,
+    /// Scan Slate: take a photo with Android's camera app (it arrives like a picked image).
+    TakePhoto,
 }
 
 /// Which Insert item's input row is open under the Insert tools.

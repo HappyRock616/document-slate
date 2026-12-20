@@ -102,6 +102,14 @@ pub fn has_all_files_access(app: &AndroidApp) -> Result<bool, String> {
     with_activity(app, |env, act| env.call_method(act, "hasAllFilesAccess", "()Z", &[])?.z())
 }
 
+/// `MainActivity.restartIme()`: make the keyboard re-read the input type (plain for code).
+pub fn restart_ime(app: &AndroidApp) -> Result<(), String> {
+    with_activity(app, |env, act| {
+        env.call_method(act, "restartIme", "()V", &[])?;
+        Ok(())
+    })
+}
+
 /// `MainActivity.openAllFilesSettings()`: Android's "All files access" switch for this app.
 pub fn open_all_files_settings(app: &AndroidApp) -> Result<(), String> {
     with_activity(app, |env, act| {
@@ -152,6 +160,24 @@ pub fn take_save_result(app: &AndroidApp) -> Result<Option<SaveResult>, String> 
 pub fn pick_image(app: &AndroidApp) -> Result<(), String> {
     with_activity(app, |env, act| {
         env.call_method(act, "pickImage", "()V", &[])?;
+        Ok(())
+    })
+}
+
+/// `MainActivity.takePhoto()`: Android's camera app writes a photo into files/scan/; its path
+/// arrives like a picked picture, via [`take_pending_image`]. No camera permission is needed.
+pub fn take_photo(app: &AndroidApp) -> Result<(), String> {
+    with_activity(app, |env, act| {
+        env.call_method(act, "takePhoto", "()V", &[])?;
+        Ok(())
+    })
+}
+
+/// `MainActivity.pickScanFiles()`: Android's file picker for pictures and PDFs (several at once);
+/// each copy's path arrives via [`take_pending_image`].
+pub fn pick_scan_files(app: &AndroidApp) -> Result<(), String> {
+    with_activity(app, |env, act| {
+        env.call_method(act, "pickScanFiles", "()V", &[])?;
         Ok(())
     })
 }
@@ -233,6 +259,16 @@ pub fn share_file(app: &AndroidApp, path: &Path, mime: &str) -> Result<(), Strin
         let m = env.new_string(mime)?;
         env.call_method(act, "shareFile", "(Ljava/lang/String;Ljava/lang/String;)V", &[(&p).into(), (&m).into()])?;
         Ok(())
+    })
+}
+
+/// `MainActivity.viewFile(path, mime)`: open a file under files/share/ in the app for its type
+/// (a contact card: the contacts app). `false` when no app takes it.
+pub fn view_file(app: &AndroidApp, path: &Path, mime: &str) -> Result<bool, String> {
+    with_activity(app, |env, act| {
+        let p = env.new_string(path.to_string_lossy())?;
+        let m = env.new_string(mime)?;
+        env.call_method(act, "viewFile", "(Ljava/lang/String;Ljava/lang/String;)Z", &[(&p).into(), (&m).into()])?.z()
     })
 }
 

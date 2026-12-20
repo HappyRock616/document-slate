@@ -116,10 +116,71 @@ public class MainActivity extends GameActivity {
         });
     }
 
+    /** Open a file under files/share/ in the app that handles its type (a .vcf: the contacts
+     *  app, which asks where to add the contact). False when no app takes it. */
+    public boolean viewFile(String path, String mime) {
+        java.io.File f = new java.io.File(path);
+        Uri uri;
+        try {
+            uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".files", f);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "view failed: " + e);
+            return false;
+        }
+        Intent view = new Intent(Intent.ACTION_VIEW);
+        view.setDataAndType(uri, mime);
+        view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // This app opens any text file itself: leave it out, so the card goes to the contacts app.
+        java.util.List<android.content.ComponentName> others = new java.util.ArrayList<>();
+        java.util.List<android.content.ComponentName> excluded = new java.util.ArrayList<>();
+        for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentActivities(view, 0)) {
+            android.content.ComponentName c = new android.content.ComponentName(r.activityInfo.packageName, r.activityInfo.name);
+            (r.activityInfo.packageName.equals(getPackageName()) ? excluded : others).add(c);
+        }
+        if (others.isEmpty()) {
+            return false;
+        }
+        // Office apps open any text file too: when a contacts app (one that makes new contacts)
+        // is among them, only contacts apps are offered.
+        java.util.Set<String> contactApps = new java.util.HashSet<>();
+        Intent insert = new Intent(Intent.ACTION_INSERT).setType(android.provider.ContactsContract.Contacts.CONTENT_TYPE);
+        for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentActivities(insert, 0)) {
+            contactApps.add(r.activityInfo.packageName);
+        }
+        java.util.List<android.content.ComponentName> contacts = new java.util.ArrayList<>();
+        for (android.content.ComponentName c : others) {
+            if (contactApps.contains(c.getPackageName())) contacts.add(c);
+            else excluded.add(c);
+        }
+        if (contacts.isEmpty()) {
+            excluded.removeAll(others);
+        } else {
+            others = contacts;
+        }
+        final Intent open;
+        if (others.size() == 1) {
+            view.setComponent(others.get(0));
+            open = view;
+        } else {
+            open = Intent.createChooser(view, f.getName());
+            open.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, excluded.toArray(new android.content.ComponentName[0]));
+        }
+        runOnUiThread(() -> {
+            try {
+                startActivity(open);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "view failed: " + e);
+            }
+        });
+        return true;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         registerBackCallback();
+        // An import interrupted by the app closing may have left a file in the cache.
+        new Thread(this::emptyImportCache, "scan-import-clean").start();
         handleViewIntent(getIntent());
     }
 
@@ -241,6 +302,14 @@ public class MainActivity extends GameActivity {
             finishPickImage(resultCode, data);
             return;
         }
+        if (requestCode == TAKE_PHOTO) {
+            finishTakePhoto(resultCode);
+            return;
+        }
+        if (requestCode == PICK_SCAN_FILES) {
+            finishPickScanFiles(resultCode, data);
+            return;
+        }
         if (requestCode == PICK_ID_FILE) {
             finishPickIdFile(resultCode, data);
             return;
@@ -273,7 +342,8 @@ public class MainActivity extends GameActivity {
     // ---- Insert › Picture -----------------------------------------------------------------
     // Android's image picker; the chosen image is copied into the app's private folder
     // (files/insert/) and Rust inserts it from there with the engine's insert.picture.
-    private volatile String pendingImagePath;
+    // A queue: Scan Slate's import can hand over several files at once.
+    private final java.util.concurrent.ConcurrentLinkedQueue<String> pendingImages = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
     /** Called from Rust: show Android's image picker. The copy arrives via takePendingImage(). */
     public void pickImage() {
@@ -313,18 +383,169 @@ public class MainActivity extends GameActivity {
                     }
                     os.write(buf, 0, n);
                 }
-                pendingImagePath = out.getAbsolutePath();
+                pendingImages.add(out.getAbsolutePath());
             } catch (IOException | SecurityException e) {
                 Log.w(TAG, "picture failed: " + e);
             }
         }, "pick-image").start();
     }
 
-    /** Called from Rust: path of a picked picture (then cleared), or null. */
+    // ---- Scan Slate › Camera ---------------------------------------------------------------
+    // Android's own camera app takes the photo and writes it straight into files/scan/ through
+    // the FileProvider (write access for that one file only). The app itself declares no CAMERA
+    // permission and never sees the camera. The photo's path arrives like a picked picture.
+    private static final int TAKE_PHOTO = 7;
+    private java.io.File photoFile;
+
+    /** Called from Rust: open the camera app. The photo arrives via takePendingImage(). */
+    public void takePhoto() {
+        runOnUiThread(() -> {
+            try {
+                java.io.File dir = new java.io.File(getFilesDir(), "scan");
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+                photoFile = new java.io.File(dir, "photo-" + System.currentTimeMillis() + ".jpg");
+                Uri uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".files", photoFile);
+                Intent shoot = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                shoot.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri);
+                shoot.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                shoot.setClipData(android.content.ClipData.newRawUri("photo", uri));
+                startActivityForResult(shoot, TAKE_PHOTO);
+            } catch (android.content.ActivityNotFoundException e) {
+                Log.w(TAG, "no camera app: " + e);
+                photoFile = null;
+            } catch (IllegalArgumentException | SecurityException e) {
+                Log.w(TAG, "camera failed: " + e);
+                photoFile = null;
+            }
+        });
+    }
+
+    private void finishTakePhoto(int resultCode) {
+        java.io.File f = photoFile;
+        photoFile = null;
+        if (f == null) {
+            return;
+        }
+        if (resultCode == RESULT_OK && f.length() > 0) {
+            pendingImages.add(f.getAbsolutePath());
+        } else {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete(); // the empty file the camera app didn't fill (cancelled)
+        }
+    }
+
+    // ---- Scan Slate › Import ---------------------------------------------------------------
+    // Saved pictures and PDFs, several at once, through Android's file picker (no storage
+    // permission). They are copied ONE AT A TIME into a single cache file, files/scan/import-cache,
+    // so the app never holds more than one imported file: each copy overwrites the last. Rust
+    // takes the path (takePendingImage), reads the bytes into memory and empties the file; the
+    // next takePendingImage call tells the copier the cache is free for the next file. A failed
+    // copy is emptied at once. The cache is emptied at app start too.
+    private static final int PICK_SCAN_FILES = 8;
+    private static final String IMPORT_CACHE = "import-cache";
+    /** Released when the cache file may be overwritten with the next import. */
+    private final java.util.concurrent.Semaphore importCacheFree = new java.util.concurrent.Semaphore(1);
+    /** The cache's path was handed to Rust and not yet confirmed as read. */
+    private volatile boolean importCacheOut = false;
+
+    private java.io.File importCache() {
+        java.io.File dir = new java.io.File(getFilesDir(), "scan");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        return new java.io.File(dir, IMPORT_CACHE);
+    }
+
+    /** Empty the cache file (truncate to zero bytes): nothing imported stays on the phone. */
+    private void emptyImportCache() {
+        java.io.File f = importCache();
+        if (f.length() > 0) {
+            try (java.io.FileOutputStream os = new java.io.FileOutputStream(f)) {
+                os.flush();
+            } catch (IOException e) {
+                Log.w(TAG, "could not empty the import cache: " + e);
+            }
+        }
+    }
+
+    /** Called from Rust: pick pictures and PDFs for Scan Slate. */
+    public void pickScanFiles() {
+        runOnUiThread(() -> {
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("*/*");
+            pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf"});
+            pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            startActivityForResult(pick, PICK_SCAN_FILES);
+        });
+    }
+
+    private void finishPickScanFiles(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        java.util.List<Uri> uris = new java.util.ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                uris.add(data.getClipData().getItemAt(i).getUri());
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        new Thread(() -> {
+            for (Uri uri : uris) {
+                try {
+                    importCacheFree.acquire(); // wait until Rust has read the previous file
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (copyToImportCache(uri)) {
+                    // Queue first, then mark: takePendingImage frees the cache only once the
+                    // path has left the queue.
+                    pendingImages.add(importCache().getAbsolutePath());
+                    importCacheOut = true;
+                } else {
+                    emptyImportCache();
+                    importCacheFree.release();
+                }
+            }
+        }, "scan-import").start();
+    }
+
+    /** Copy one picked file over the cache file. False (and a log line) when it fails. */
+    private boolean copyToImportCache(Uri uri) {
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             java.io.OutputStream os = new java.io.FileOutputStream(importCache())) {
+            if (in == null) {
+                throw new IOException("could not open the file");
+            }
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > 100L * 1024 * 1024) {
+                    throw new IOException("file is larger than 100 MB");
+                }
+                os.write(buf, 0, n);
+            }
+            return true;
+        } catch (IOException | SecurityException e) {
+            Log.w(TAG, "scan import failed: " + e);
+            return false;
+        }
+    }
+
+    /** Called from Rust (every frame while editing): path of a picked picture or imported file
+     *  (then cleared), or null. Rust reads a returned file before it calls again, so a call
+     *  after the import cache was handed out means the cache is free for the next file. */
     public String takePendingImage() {
-        String p = pendingImagePath;
-        pendingImagePath = null;
-        return p;
+        if (importCacheOut && !pendingImages.contains(importCache().getAbsolutePath())) {
+            importCacheOut = false;
+            emptyImportCache(); // Rust empties it too; this covers a read that failed
+            importCacheFree.release();
+        }
+        return pendingImages.poll();
     }
 
     // ---- Save as / Export: Android's "save to" screen --------------------------------------
@@ -596,6 +817,16 @@ public class MainActivity extends GameActivity {
                 int flag = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
                 c.setSystemBarsAppearance(dark ? flag : 0, flag);
             }
+        });
+    }
+
+    /** Called from Rust after the keyboard type changed (code view turns suggestions off): the
+     *  keyboard only reads the new type when its input connection restarts. */
+    public void restartIme() {
+        runOnUiThread(() -> {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && mSurfaceView != null) imm.restartInput(mSurfaceView);
         });
     }
 

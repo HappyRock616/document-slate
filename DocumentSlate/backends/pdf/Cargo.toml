@@ -20,6 +20,10 @@ crate-type = ["rlib"]
 pdfcraft-engine = { path = "../../../PageSlate/crates/engine" }
 # The renderer, for page pictures and the text layer (the engine re-exports most other types).
 pdfcraft-render = { path = "../../../PageSlate/crates/render" }
+# The engine's Word / PowerPoint / HTML / RTF / Markdown writers (Scan Slate's other formats).
+pdfcraft-export = { path = "../../../PageSlate/crates/export" }
+# Image encoding for scanned pages (the engine's own codec crate, same revision as PageSlate).
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
 
 [dev-dependencies]
 

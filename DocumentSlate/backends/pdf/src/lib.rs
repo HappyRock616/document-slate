@@ -23,7 +23,7 @@
 //! ## Deliberately left out
 //! * PDF JavaScript is switched **off** when a document is opened (project rule) — forms with
 //!   calculation scripts won't recalculate.
-//! * No AI / automation bridge, no network, no OCR calls.
+//! * No AI / automation bridge, no network. OCR (see the `ocr` module) runs on the device only.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -37,11 +37,16 @@ mod content;
 mod file;
 mod fill_sign;
 mod geom;
+mod ocr;
+pub mod scan;
+pub mod scan_card;
+pub mod scan_export;
 mod pages;
 mod types;
 mod view;
 
 pub use certs::*;
+pub use ocr::{OcrResult, OcrSummary, OcrTask, install_models as install_ocr_models, models_ready as ocr_models_ready, DETECTION_MODEL, RECOGNITION_MODEL};
 pub use types::*;
 pub use view::PageSnapshot;
 

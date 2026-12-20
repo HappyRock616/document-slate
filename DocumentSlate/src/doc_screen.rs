@@ -67,6 +67,15 @@ pub trait DocScreen {
         Vec::new()
     }
     fn view_action(&mut self, _id: &str) {}
+    /// Offers text recognition (OCR): the viewer bar shows an OCR button that runs
+    /// `view_action("ocr")`.
+    fn has_ocr(&self) -> bool {
+        false
+    }
+    /// Background work running (e.g. OCR): the viewer bars stay up.
+    fn busy(&self) -> bool {
+        false
+    }
 
     // ---- edit mode --------------------------------------------------------------------------
     fn undo(&mut self);
@@ -113,6 +122,15 @@ pub trait DocScreen {
     fn password_entered(&mut self, _password: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Typing code: the on-screen keyboard should not autocorrect or capitalize.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))] // only the Android keyboard uses it
+    fn plain_keyboard(&self) -> bool {
+        false
+    }
+    /// Word Slate's code view (for the code/document switch).
+    fn as_code(&mut self) -> Option<&mut crate::code_ui::CodeScreen> {
+        None
+    }
 }
 
 /// Open a non-Word file in its app's screen (None: not one of theirs, or that app is switched off).
@@ -125,6 +143,8 @@ pub fn open(tool: Tool, name: &str, bytes: &[u8]) -> Option<Result<Box<dyn DocSc
         Tool::Grid => Some(crate::grid_ui::GridScreen::open(name, bytes).map(|s| Box::new(s) as Box<dyn DocScreen>)),
         #[cfg(feature = "pdf")]
         Tool::Page => Some(crate::pdf_ui::PdfScreen::open(name, bytes).map(|s| Box::new(s) as Box<dyn DocScreen>)),
+        #[cfg(feature = "pdf")]
+        Tool::Scan => Some(Ok(Box::new(crate::scan_ui::ScanScreen::from_photo(name, bytes)) as Box<dyn DocScreen>)),
         _ => None,
     }
 }
@@ -159,6 +179,8 @@ pub fn new_blank(tool: Tool) -> Option<Box<dyn DocScreen>> {
         Tool::Grid => Some(Box::new(crate::grid_ui::GridScreen::new_blank())),
         #[cfg(feature = "pdf")]
         Tool::Page => Some(Box::new(crate::pdf_ui::PdfScreen::new_blank())),
+        #[cfg(feature = "pdf")]
+        Tool::Scan => Some(Box::new(crate::scan_ui::ScanScreen::new())),
         _ => None,
     }
 }
@@ -169,7 +191,7 @@ pub fn built_in(tool: Tool) -> bool {
         Tool::Word => true,
         Tool::Deck => cfg!(feature = "deck"),
         Tool::Grid => cfg!(feature = "grid"),
-        Tool::Page => cfg!(feature = "pdf"),
+        Tool::Page | Tool::Scan => cfg!(feature = "pdf"),
     }
 }
 

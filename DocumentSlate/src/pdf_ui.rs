@@ -24,6 +24,7 @@ use crate::edit_bar::FileAction;
 use crate::theme::Tool;
 
 mod cert;
+mod ocr;
 mod sheets;
 mod sig;
 mod tools;
@@ -84,6 +85,8 @@ pub struct PdfScreen {
     is_new: bool,
     /// Certificate signing, flatten-and-save, and the digital ID manager.
     cert: cert::CertState,
+    /// Text recognition running in the background (see `ocr.rs`).
+    ocr: Option<ocr::OcrRun>,
 }
 
 impl PdfScreen {
@@ -108,6 +111,7 @@ impl PdfScreen {
             uri_stale: false,
             is_new: false,
             cert: cert::CertState::default(),
+            ocr: None,
         }
     }
 
@@ -224,6 +228,26 @@ impl PdfScreen {
     /// Show a short message.
     fn say(&mut self, text: impl Into<String>) {
         self.toast_new = Some(text.into());
+    }
+
+    /// Show a short message (for a screen that shows its pages with this one, e.g. Scan Slate).
+    pub(crate) fn show_message(&mut self, text: impl Into<String>) {
+        self.say(text);
+    }
+
+    /// Scroll to page `page` (0-based).
+    /// Scanner beams to draw (Scan Slate's text recognition): (page, how far down, 0..1).
+    pub(crate) fn set_beams(&mut self, beams: Vec<(usize, f32)>) {
+        self.v.beams = beams;
+    }
+
+    /// How far the pages are scrolled, to keep the place when the document is reopened.
+    pub(crate) fn scroll_offset(&self) -> f32 {
+        self.v.last_offset
+    }
+
+    pub(crate) fn set_scroll_offset(&mut self, offset: f32) {
+        self.v.set_offset = Some(offset);
     }
 
     /// Re-read the document's lists if it changed.
@@ -448,6 +472,8 @@ impl DocScreen for PdfScreen {
         if !matches!(self.sheet, sheets::Sheet::Thumbs) {
             self.v.thumbs.iter_mut().for_each(|t| *t = None);
         }
+        self.poll_ocr(&ctx);
+        self.ocr_card(&ctx, cx.bottom_inset + if self.editing { 60.0 } else { 0.0 });
         self.draw_toast(&ctx);
     }
 
@@ -498,8 +524,15 @@ impl DocScreen for PdfScreen {
             "night" => self.v.night = !self.v.night,
             "comments" => self.sheet = sheets::Sheet::comments(),
             "signatures" => self.cert.stage = cert::Stage::List,
+            "ocr" => self.start_ocr(),
             _ => {}
         }
+    }
+    fn has_ocr(&self) -> bool {
+        self.doc.is_some()
+    }
+    fn busy(&self) -> bool {
+        self.ocr_running()
     }
 
     fn undo(&mut self) {

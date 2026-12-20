@@ -195,6 +195,8 @@ impl Prefs {
              Your name, if set, is written into documents you save.");
         small(ui, "Engines", "Built on the open-source office engines by storytold (github.com/storytold) — MIT or Apache-2.0.");
         small(ui, "Fonts", "Audiowide by Astigmatic; Inter by Rasmus Andersson — SIL Open Font License 1.1.");
+        small(ui, "Text recognition", "Ocrs models by Robert Knight (github.com/robertknight/ocrs) — \
+             CC BY-SA 4.0, unmodified. Recognition runs on this device only.");
         small(ui, "Dictionaries", "SCOWL and craft-i18n word lists — see their licenses in the source.");
         small(ui, "Icons", "Toolbar icons from the same engines (MIT or Apache-2.0). App icon: Document Slate.");
     }

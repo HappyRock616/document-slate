@@ -342,6 +342,9 @@ impl PdfScreen {
 
     fn edit_tools(&mut self, ui: &mut egui::Ui, accent: Color32) -> Option<FileAction> {
         let mut action = None;
+        if chrome::tool(ui, "alignText", "OCR", self.ocr_running(), accent).on_hover_text("Recognize the text of scanned pages").clicked() {
+            self.start_ocr();
+        }
         self.touch_tool(ui, "editor", "Edit text", TouchTool::EditText, accent);
         self.touch_tool(ui, "addText", "Add text", TouchTool::AddText, accent);
         let style = &mut self.e.style;

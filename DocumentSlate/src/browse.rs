@@ -42,7 +42,12 @@ pub fn opens(name: &str) -> bool {
         return false;
     }
     let ext = ext.to_ascii_lowercase();
-    home::tool_for(name) != Tool::Word || home::WORD_EXTS.contains(&ext.as_str()) || TEXT_EXTS.contains(&ext.as_str())
+    match home::tool_for(name) {
+        // Photos open in Scan Slate, but only its own list shows them.
+        Tool::Scan => false,
+        Tool::Word => home::WORD_EXTS.contains(&ext.as_str()) || TEXT_EXTS.contains(&ext.as_str()),
+        _ => true,
+    }
 }
 
 /// The folder behind a tab, e.g. `/storage/emulated/0/Download`; None for Browse.
@@ -98,7 +103,11 @@ pub fn list(root: &Path, dir: &Path, only: Option<Tool>) -> Result<Vec<Entry>, S
         } else {
             kind.is_dir()
         };
-        if !is_dir && (!opens(&name) || only.is_some_and(|t| !home::belongs(t, &name))) {
+        let shown = match only {
+            Some(t) => home::belongs(t, &name) && (t == Tool::Scan || opens(&name)),
+            None => opens(&name),
+        };
+        if !is_dir && !shown {
             continue;
         }
         let meta = std::fs::metadata(&path).ok();

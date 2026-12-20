@@ -83,13 +83,22 @@
                 android:resource="@xml/share_paths" />
         </provider>
     </application>
-    <!-- Package visibility (Android 11+): lets "Open in browser" find the user's default browser.
-         Grants no data access; the app still has no INTERNET permission. -->
+    <!-- Package visibility (Android 11+): lets "Open in browser" find the user's default browser,
+         and Scan Slate's "Add to Contacts" find the contacts app (it opens a .vcf). Grants no data
+         access and no contacts permission; the app still has no INTERNET permission. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="text/x-vcard" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.INSERT" />
+            <data android:mimeType="vnd.android.cursor.dir/contact" />
         </intent>
     </queries>
 </manifest>

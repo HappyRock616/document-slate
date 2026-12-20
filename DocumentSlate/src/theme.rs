@@ -17,6 +17,8 @@ pub enum Tool {
     Grid,
     Deck,
     Page,
+    /// Scan Slate: camera scans to searchable PDF.
+    Scan,
 }
 
 /// Font family for the app names ("Word Slate"…): Audiowide (OFL, assets/fonts/).
@@ -50,7 +52,7 @@ pub fn semibold(size: f32) -> egui::FontId {
 pub const BRAND_TEXT: Color32 = Color32::from_rgb(0x36, 0x3B, 0x40);
 
 impl Tool {
-    pub const ALL: [Tool; 4] = [Tool::Word, Tool::Grid, Tool::Deck, Tool::Page];
+    pub const ALL: [Tool; 5] = [Tool::Word, Tool::Grid, Tool::Deck, Tool::Page, Tool::Scan];
 
     /// "Word Slate", "Grid Slate"…
     pub fn name(self) -> &'static str {
@@ -59,6 +61,7 @@ impl Tool {
             Tool::Grid => "Grid Slate",
             Tool::Deck => "Deck Slate",
             Tool::Page => "Page Slate",
+            Tool::Scan => "Scan Slate",
         }
     }
 
@@ -69,6 +72,7 @@ impl Tool {
             Tool::Grid => "Spreadsheets · XLSX, ODS, CSV",
             Tool::Deck => "Presentations · PPTX, PPSX",
             Tool::Page => "PDF files",
+            Tool::Scan => "Scans and pictures · PDF, Word and more",
         }
     }
 
@@ -77,13 +81,14 @@ impl Tool {
         crate::doc_screen::built_in(self)
     }
 
-    /// Heading-bar colour: Word blue, Grid green, Deck orange, Page (PDF) red.
+    /// Heading-bar colour: Word blue, Grid green, Deck orange, Page (PDF) red, Scan purple.
     pub fn accent(self) -> Color32 {
         match self {
             Tool::Word => Color32::from_rgb(0x2F, 0x6D, 0xB5),
             Tool::Grid => Color32::from_rgb(0x2E, 0x8B, 0x57),
             Tool::Deck => Color32::from_rgb(0xD9, 0x73, 0x2B),
             Tool::Page => Color32::from_rgb(0xC2, 0x42, 0x3A),
+            Tool::Scan => Color32::from_rgb(0x7B, 0x4F, 0xC4),
         }
     }
 }

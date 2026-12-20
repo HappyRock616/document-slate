@@ -538,6 +538,11 @@ impl WordViewer {
         }
     }
 
+    /// The file's bytes as opened or last saved.
+    pub fn file_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The name without its extension ("Budget.docx" -> "Budget"), for Save as suggestions.
     pub fn base_name(&self) -> String {
         match self.name.rsplit_once('.') {
@@ -1173,6 +1178,7 @@ pub fn mime_for(name: &str) -> &'static str {
         "xlsm" => "application/vnd.ms-excel.sheet.macroEnabled.12",
         "csv" => "text/csv",
         "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "vcf" => "text/x-vcard",
         _ => "application/octet-stream",
     }
 }
