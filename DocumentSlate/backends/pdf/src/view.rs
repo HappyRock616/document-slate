@@ -124,21 +124,48 @@ impl PageSnapshot {
     /// `None` when the page has no text near `from` (within `reach` points).
     pub fn text_span(&mut self, page: usize, from: ViewPoint, to: ViewPoint, reach: f32) -> Option<(Vec<ViewRect>, String)> {
         let text = self.text_layer(page)?;
-        let near = |p: ViewPoint| -> Option<usize> {
-            let i = text.nearest(p[0], p[1])?;
-            let r = norm(text.glyphs.get(i)?.rect);
-            let dx = (r[0] - p[0]).max(p[0] - r[2]).max(0.0);
-            let dy = (r[1] - p[1]).max(p[1] - r[3]).max(0.0);
-            (dx <= reach && dy <= reach).then_some(i)
-        };
-        let a = near(from)?;
+        let a = glyph_within(&text, from, reach)?;
         let b = text.nearest(to[0], to[1]).unwrap_or(a);
-        let (s, e) = (a.min(b), a.max(b) + 1);
-        let rects: Vec<ViewRect> = text.line_rects(s..e).into_iter().map(norm).collect();
-        if rects.is_empty() {
-            return None;
+        span_of(&text, a.min(b), a.max(b))
+    }
+
+    /// The word nearest a point (a long press) as its first and last glyph, or `None` when the
+    /// page has no text within `reach` points of it.
+    pub fn word_near(&mut self, page: usize, at: ViewPoint, reach: f32) -> Option<(usize, usize)> {
+        let text = self.text_layer(page)?;
+        text.word_at(glyph_within(&text, at, reach)?)
+    }
+
+    /// The glyph nearest a point (a selection handle being dragged).
+    pub fn glyph_near(&mut self, page: usize, at: ViewPoint) -> Option<usize> {
+        self.text_layer(page)?.nearest(at[0], at[1])
+    }
+
+    /// How many glyphs the page's text has (to select it all).
+    pub fn glyph_count(&mut self, page: usize) -> usize {
+        self.text_layer(page).map_or(0, |t| t.glyphs.len())
+    }
+
+    /// What a selection from glyph `anchor` to glyph `head` covers, as rectangles plus the text.
+    /// It follows the rows on the page where the stored reading order does not (scanned pages:
+    /// the words of a slanted line can be stored out of order), else reading order. All of a
+    /// page's glyphs (`0` to the last) is the page's whole text.
+    pub fn glyph_span(&mut self, page: usize, anchor: usize, head: usize) -> Option<(Vec<ViewRect>, String)> {
+        let text = self.text_layer(page)?;
+        let last = text.glyphs.len().checked_sub(1)?;
+        let (first, end) = (anchor.min(head), anchor.max(head).min(last));
+        if (first, end) != (0, last)
+            && let Some(glyphs) = text.visual_between(anchor.min(last), head.min(last), None).filter(|g| !g.is_empty())
+        {
+            let rects: Vec<ViewRect> = text.glyph_rects(&glyphs).into_iter().map(norm).collect();
+            return Some((rects, text.column_text(&glyphs)));
         }
-        Some((rects, text.text_of(s..e)))
+        span_of(&text, first, end)
+    }
+
+    /// The box of one glyph (where a selection handle goes).
+    pub fn glyph_box(&mut self, page: usize, glyph: usize) -> Option<ViewRect> {
+        Some(norm(self.text_layer(page)?.glyphs.get(glyph)?.rect))
     }
 
     /// Find `query` on every page. Case-insensitive unless `case_sensitive`; with `whole_words`
@@ -233,6 +260,31 @@ impl PdfDoc {
         self.cached().text_span(page, from, to, reach)
     }
 
+    /// See [`PageSnapshot::word_near`].
+    pub fn word_near(&mut self, page: usize, at: ViewPoint, reach: f32) -> Option<(usize, usize)> {
+        self.cached().word_near(page, at, reach)
+    }
+
+    /// See [`PageSnapshot::glyph_near`].
+    pub fn glyph_near(&mut self, page: usize, at: ViewPoint) -> Option<usize> {
+        self.cached().glyph_near(page, at)
+    }
+
+    /// See [`PageSnapshot::glyph_count`].
+    pub fn glyph_count(&mut self, page: usize) -> usize {
+        self.cached().glyph_count(page)
+    }
+
+    /// See [`PageSnapshot::glyph_span`].
+    pub fn glyph_span(&mut self, page: usize, anchor: usize, head: usize) -> Option<(Vec<ViewRect>, String)> {
+        self.cached().glyph_span(page, anchor, head)
+    }
+
+    /// See [`PageSnapshot::glyph_box`].
+    pub fn glyph_box(&mut self, page: usize, glyph: usize) -> Option<ViewRect> {
+        self.cached().glyph_box(page, glyph)
+    }
+
     /// The bookmarks (outline). Very large outlines are cut at the engine's limit.
     pub fn outline(&self) -> Vec<Bookmark> {
         fn convert(items: &[pdfcraft_render::OutlineItem], depth: usize) -> Vec<Bookmark> {
@@ -275,4 +327,19 @@ impl PdfDoc {
             })
             .collect()
     }
+}
+
+/// The glyph nearest `p`, if its box is within `reach` points of it.
+fn glyph_within(text: &pdfcraft_render::PageText, p: ViewPoint, reach: f32) -> Option<usize> {
+    let i = text.nearest(p[0], p[1])?;
+    let r = norm(text.glyphs.get(i)?.rect);
+    let dx = (r[0] - p[0]).max(p[0] - r[2]).max(0.0);
+    let dy = (r[1] - p[1]).max(p[1] - r[3]).max(0.0);
+    (dx <= reach && dy <= reach).then_some(i)
+}
+
+/// Glyphs `first..=last` as one rectangle per line plus their text.
+fn span_of(text: &pdfcraft_render::PageText, first: usize, last: usize) -> Option<(Vec<ViewRect>, String)> {
+    let rects: Vec<ViewRect> = text.line_rects(first..last + 1).into_iter().map(norm).collect();
+    (!rects.is_empty()).then(|| (rects, text.text_of(first..last + 1)))
 }

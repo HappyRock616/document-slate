@@ -46,7 +46,7 @@ Status as of 2026-11-19: version 0.1.0 released. All four tools run in one app a
 laser, .odp support.
 
 **PageSlate**: merge / insert pages from another PDF, drag to reorder pages, crop by dragging,
-select and copy text, restyle existing comments, OCR.
+restyle existing comments (select and copy text and OCR are done since 0.3.0).
 
 **Suite**: smaller app size (align duplicate engine library versions), four launcher icons,
 .doc and .ppt saving (engine limits; both open, and save as .docx/.pptx).

@@ -217,31 +217,61 @@ pub fn show(ui: &mut egui::Ui, settings: &Settings, mode: Mode, top_inset: f32, 
         // One left-aligned column, centred on wide tablets.
         let width = ui.available_width().min(720.0);
         let side = ((ui.available_width() - width) / 2.0).max(0.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(side);
-            ui.vertical(|ui| {
-                ui.set_width(width);
+        // A phone held sideways is too short for the five bars and Recent: the page scrolls.
+        let short = ui.available_height() < SHORT_SCREEN;
+        let body = |ui: &mut egui::Ui| {
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
 
-                // The four apps of the suite.
-                for tool in Tool::ALL {
-                    if app_bar(ui, tool, width) {
-                        action = Some(if tool.available() { HomeAction::OpenApp(tool) } else { HomeAction::ComingSoon(tool) });
+                    // The four apps of the suite.
+                    for tool in Tool::ALL {
+                        if app_bar(ui, tool, width) {
+                            action = Some(if tool.available() { HomeAction::OpenApp(tool) } else { HomeAction::ComingSoon(tool) });
+                        }
+                        ui.add_space(8.0);
                     }
                     ui.add_space(8.0);
-                }
-                ui.add_space(8.0);
 
-                if let Some(a) = folder_tabs(ui, tab, p.text, width, &p) {
-                    action = Some(a);
-                }
-                ui.add_space(10.0);
-                if let Some(a) = below_tabs(ui, below, settings, None, p.text, width, &p) {
-                    action = Some(a);
-                }
+                    if let Some(a) = folder_tabs(ui, tab, p.text, width, &p) {
+                        action = Some(a);
+                    }
+                    ui.add_space(10.0);
+                    if let Some(a) = below_tabs(ui, below, settings, None, p.text, width, &p) {
+                        action = Some(a);
+                    }
+                });
             });
-        });
+        };
+        if short {
+            PAGE_SCROLLS.set(true);
+            egui::ScrollArea::vertical().id_salt("start-page").auto_shrink(false).show(ui, body);
+            PAGE_SCROLLS.set(false);
+        } else {
+            body(ui);
+        }
     });
     action
+}
+
+/// Below this height (points) the start page and the app pages scroll as a whole.
+const SHORT_SCREEN: f32 = 600.0;
+
+thread_local! {
+    /// The page is scrolling as a whole: file lists show all their rows instead of scrolling
+    /// in a box of their own.
+    static PAGE_SCROLLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A file list: in a scrolling box filling the rest of the screen, or straight on the page when
+/// the page itself scrolls.
+fn in_list_box(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, rows: impl FnOnce(&mut egui::Ui)) {
+    if PAGE_SCROLLS.get() {
+        rows(ui);
+    } else {
+        egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, true]).max_height(ui.available_height().max(120.0)).show(ui, rows);
+    }
 }
 
 /// One app's own screen (e.g. Word Slate): the app banner (its symbol, boxed as a button that
@@ -300,23 +330,34 @@ pub fn app_home(ui: &mut egui::Ui, tool: Tool, settings: &Settings, mode: Mode, 
     egui::CentralPanel::default().frame(egui::Frame::new().fill(p.backdrop).inner_margin(16)).show(ui, |ui| {
         let width = ui.available_width().min(720.0);
         let side = ((ui.available_width() - width) / 2.0).max(0.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(side);
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                if new_bar(ui, tool, width, &p) {
-                    action = Some(HomeAction::NewDocument);
-                }
-                ui.add_space(16.0);
-                if let Some(a) = folder_tabs(ui, tab, accent, width, &p) {
-                    action = Some(a);
-                }
-                ui.add_space(10.0);
-                if let Some(a) = below_tabs(ui, below, settings, Some(tool), accent, width, &p) {
-                    action = Some(a);
-                }
+        // Sideways on a phone the file list would get one row: the whole page scrolls instead.
+        let short = ui.available_height() < SHORT_SCREEN;
+        let body = |ui: &mut egui::Ui| {
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    if new_bar(ui, tool, width, &p) {
+                        action = Some(HomeAction::NewDocument);
+                    }
+                    ui.add_space(16.0);
+                    if let Some(a) = folder_tabs(ui, tab, accent, width, &p) {
+                        action = Some(a);
+                    }
+                    ui.add_space(10.0);
+                    if let Some(a) = below_tabs(ui, below, settings, Some(tool), accent, width, &p) {
+                        action = Some(a);
+                    }
+                });
             });
-        });
+        };
+        if short {
+            PAGE_SCROLLS.set(true);
+            egui::ScrollArea::vertical().id_salt(("app-page", tool.name())).auto_shrink(false).show(ui, body);
+            PAGE_SCROLLS.set(false);
+        } else {
+            body(ui);
+        }
     });
     action
 }
@@ -619,7 +660,7 @@ fn recent_list(ui: &mut egui::Ui, settings: &Settings, only: Option<Tool>, width
         ui.label(RichText::new(hint).weak());
     }
     let mut action = None;
-    egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ui.available_height().max(120.0)).show(ui, |ui| {
+    in_list_box(ui, "recent_list", |ui| {
         for r in mine {
             if let Some(a) = recent_row(ui, r, width, p) {
                 action = Some(a);
@@ -729,7 +770,7 @@ fn folder_list(
         ui.label(RichText::new(msg).weak());
         return action;
     }
-    egui::ScrollArea::vertical().id_salt(("folder_list", folder.label(), sub.len())).auto_shrink([false, true]).max_height(ui.available_height().max(120.0)).show(ui, |ui| {
+    in_list_box(ui, ("folder_list", folder.label(), sub.len()), |ui| {
         for e in entries {
             if let Some(a) = entry_row(ui, e, width, p) {
                 action = Some(a);

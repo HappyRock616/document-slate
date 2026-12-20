@@ -101,7 +101,8 @@ pub fn open(uri: &str) -> Result<(), String> {
     }
 }
 
-fn copy(text: &str, ctx: &egui::Context) {
+/// Put `text` on the clipboard and say so.
+pub(crate) fn copy(text: &str, ctx: &egui::Context) {
     #[cfg(target_os = "android")]
     if let Some(app) = crate::android_bridge::app() {
         let _ = crate::android_bridge::copy_text(app, "Document Slate", text);

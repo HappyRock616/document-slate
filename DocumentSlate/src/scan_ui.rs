@@ -1056,6 +1056,18 @@ fn read_pages(tx: &mpsc::Sender<Done>, round: u64, live: &AtomicU64, pages: Vec<
 /// Read every page as one business card (a two-sided card is one contact): the text sorted
 /// into fields, barcodes on the card (looked for on the cleaned page, then on the original photo)
 /// filling in what they carry, the front's picture as the photo.
+/// Whether a code found on a business card is one: a 2-D code, or one that carries contact
+/// details. Printed stripes and lines can pass for a 1-D barcode with a few digits in it; such a
+/// "code" would also hide the text under it.
+fn card_code(f: &slate_barcode::Found) -> bool {
+    const TWO_D: [&str; 7] = ["QR code", "Micro QR code", "rMQR code", "Data Matrix", "Aztec", "PDF417", "MaxiCode"];
+    TWO_D.contains(&f.symbology.as_str())
+        || matches!(
+            slate_barcode::classify(&f.text),
+            slate_barcode::Payload::Url(_) | slate_barcode::Payload::Email { .. } | slate_barcode::Payload::Phone(_) | slate_barcode::Payload::Contact { .. }
+        )
+}
+
 fn read_contact(pages: Vec<(ScannedPage, Option<Vec<u8>>)>) -> Result<CardRead, String> {
     let mut all: Option<Contact> = None;
     let mut pictures = Vec::new();
@@ -1063,7 +1075,7 @@ fn read_contact(pages: Vec<(ScannedPage, Option<Vec<u8>>)>) -> Result<CardRead, 
     for (page, photo) in pages {
         let card = scan_card::read_card(&page).map_err(|e| e.to_string())?;
         let (w, h, rgba) = card.picture;
-        let on_page = slate_barcode::decode_rgba(w, h, &rgba);
+        let on_page: Vec<_> = slate_barcode::decode_rgba(w, h, &rgba).into_iter().filter(card_code).collect();
         // Text "read" off a barcode on the page is noise (codes found only on the original
         // photo can't be placed on the page).
         let pt = 72.0 / f64::from(scan_card::BARCODE_DPI);
@@ -1077,7 +1089,7 @@ fn read_contact(pages: Vec<(ScannedPage, Option<Vec<u8>>)>) -> Result<CardRead, 
         let mut found = on_page;
         if found.is_empty() {
             if let Some(b) = &photo {
-                found = slate_barcode::decode_image_bytes(b);
+                found = slate_barcode::decode_image_bytes(b).into_iter().filter(card_code).collect();
             }
         }
         for f in &found {

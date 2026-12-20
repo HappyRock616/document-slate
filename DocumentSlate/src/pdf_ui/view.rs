@@ -114,6 +114,21 @@ pub(super) struct Drag {
     pub preview: Vec<ViewRect>,
 }
 
+/// Text picked in the viewer (long-press a word, then drag the handles): glyphs on one page.
+pub(super) struct Pick {
+    page: usize,
+    /// The two ends in either order: handle 0 sits on `ends[0]`, handle 1 on `ends[1]`.
+    ends: [usize; 2],
+    rects: Vec<ViewRect>,
+    /// The boxes of the two end glyphs (where the handles go).
+    boxes: [ViewRect; 2],
+    pub text: String,
+    /// The handle being dragged, and the offset from the finger to the text it points at.
+    grab: Option<(usize, egui::Vec2)>,
+    /// When it was made (the end of the long press is not a tap that clears it).
+    made: f64,
+}
+
 /// Viewer state.
 pub(super) struct View {
     worker: Option<Worker>,
@@ -151,6 +166,8 @@ pub(super) struct View {
     jump: bool,
     /// Scanner beams over pages being read (Scan Slate): (page, how far down, 0..1).
     pub beams: Vec<(usize, f32)>,
+    /// Text selected for copying.
+    pub pick: Option<Pick>,
 }
 
 impl Default for View {
@@ -185,6 +202,7 @@ impl Default for View {
             focus_search: false,
             jump: false,
             beams: Vec::new(),
+            pick: None,
         }
     }
 }
@@ -196,11 +214,13 @@ impl View {
         self.thumbs.clear();
         self.thumb_flight.clear();
         self.sent = None;
+        self.pick = None;
     }
 
     /// The page list changed (count, sizes or order): old pictures may belong to other pages.
     pub fn pages_changed(&mut self, n: usize) {
         self.scanner.clear();
+        self.pick = None;
         self.textures = (0..n).map(|_| None).collect();
         self.in_flight = vec![None; n];
         self.thumbs = (0..n).map(|_| None).collect();
@@ -471,7 +491,11 @@ impl PdfScreen {
 
         let mut area = egui::ScrollArea::both().id_salt(("pdf-pages", self.scroll_id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let drawing = self.editing && self.e.tool.is_drag();
-        if drawing || self.v.obj_drag.is_some() {
+        if self.editing {
+            self.v.pick = None;
+        }
+        let handle_held = self.v.pick.as_ref().is_some_and(|p| p.grab.is_some());
+        if drawing || self.v.obj_drag.is_some() || handle_held {
             area = area.scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });
         }
         if let Some((page, y)) = self.v.jump_to.take() {
@@ -563,7 +587,10 @@ impl PdfScreen {
                     }
                 }
             }
-            if resp.clicked() {
+            let picked_now = self.v.pick.as_ref().is_some_and(|p| now - p.made < 1.0);
+            if resp.clicked() && !self.editing && !picked_now && self.v.pick.take().is_some() {
+                // A tap clears the text selection (and does nothing else).
+            } else if resp.clicked() && !picked_now {
                 match pos.and_then(on_page) {
                     Some((page, pt)) => {
                         self.v.current_page = page;
@@ -585,10 +612,15 @@ impl PdfScreen {
                     }
                 }
             }
-            // Viewer: long-press reads a barcode too small to find at screen resolution.
-            if !self.editing && resp.long_touched() {
+            // Viewer: long-press selects the word under the finger; away from text it reads a
+            // barcode too small to find at screen resolution.
+            if !self.editing && (resp.long_touched() || resp.secondary_clicked()) {
                 if let Some((page, pt)) = pos.and_then(on_page) {
-                    self.read_spot(ui.ctx(), page, pt);
+                    let reach = 4.0 + 8.0 / scale;
+                    let word = self.doc.as_mut().and_then(|doc| doc.word_near(page, pt, reach));
+                    if !word.is_some_and(|(a, b)| self.set_pick(page, [a, b], None, now)) {
+                        self.read_spot(ui.ctx(), page, pt);
+                    }
                 }
             }
             if !self.editing {
@@ -597,6 +629,7 @@ impl PdfScreen {
                         self.v.scanner.draw_badges(ui.painter(), i, *r, scale, accent);
                     }
                 }
+                self.pick_overlay(ui, &page_rects, scale, accent, now);
             }
             if self.editing && self.e.selected.is_some() {
                 self.selection_overlay(ui, &page_rects, scale, accent);
@@ -984,6 +1017,113 @@ impl PdfScreen {
             if k.drag_stopped() {
                 self.commit_obj_drag(&sel);
             }
+        }
+    }
+
+    /// Select glyphs `ends` (either order) on `page`; `false` if that page has no such text.
+    pub(super) fn set_pick(&mut self, page: usize, ends: [usize; 2], grab: Option<(usize, egui::Vec2)>, made: f64) -> bool {
+        let Some(doc) = self.doc.as_mut() else { return false };
+        match (doc.glyph_span(page, ends[0], ends[1]), doc.glyph_box(page, ends[0]), doc.glyph_box(page, ends[1])) {
+            (Some((rects, text)), Some(b0), Some(b1)) => {
+                self.v.pick = Some(Pick { page, ends, rects, boxes: [b0, b1], text, grab, made });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The text selection: its highlight, the two handles that stretch it, and the Copy bar.
+    fn pick_overlay(&mut self, ui: &mut egui::Ui, page_rects: &[Rect], scale: f32, accent: Color32, now: f64) {
+        let Some(p) = self.v.pick.as_ref() else { return };
+        let Some(pr) = page_rects.get(p.page).copied() else {
+            self.v.pick = None;
+            return;
+        };
+        let (page, ends, grab, made) = (p.page, p.ends, p.grab, p.made);
+        let to_screen = |r: &ViewRect| Rect::from_min_max(pr.min + egui::vec2(r[0], r[1]) * scale, pr.min + egui::vec2(r[2], r[3]) * scale);
+        let shown: Vec<Rect> = p.rects.iter().map(to_screen).collect();
+        let Some(all) = shown.iter().copied().reduce(Rect::union) else { return };
+        let boxes = p.boxes.map(|b| to_screen(&b));
+        let painter = ui.painter().clone();
+        for r in &shown {
+            painter.rect_filled(*r, 1.0, accent.gamma_multiply(0.35));
+        }
+        // Which end comes first on the page: the one on a higher row, or on the same row more
+        // to the left. Its handle goes under its left side, the other's under its right side.
+        let (b0, b1) = (boxes[0], boxes[1]);
+        let first = if (b0.center().y - b1.center().y).abs() > b0.height().min(b1.height()) / 2.0 { b0.center().y <= b1.center().y } else { b0.left() <= b1.left() };
+        let spot = |b: Rect, lead: bool| (if lead { b.left_bottom() } else { b.right_bottom() }, b.center().y, if lead { 1.0 } else { -1.0 });
+        let spots = [spot(b0, first), spot(b1, !first)];
+        for (k, (foot, mid_y, inward)) in spots.into_iter().enumerate() {
+            let knob = foot + egui::vec2(0.0, 13.0);
+            painter.line_segment([foot, knob], Stroke::new(2.0, accent));
+            painter.circle_filled(knob, 9.0, accent);
+            painter.circle_stroke(knob, 9.0, Stroke::new(2.0, Color32::WHITE));
+            let h = ui.interact(Rect::from_center_size(knob, egui::vec2(44.0, 44.0)), ui.scope_id().with(("pdf-pick-handle", k)), Sense::drag());
+            let finger = h.interact_pointer_pos();
+            if h.drag_started()
+                && let Some(f) = finger
+            {
+                // Aim just inside the letter the handle marks, wherever the finger landed.
+                let target = egui::pos2(foot.x + inward, mid_y);
+                if let Some(p) = self.v.pick.as_mut() {
+                    p.grab = Some((k, target - f));
+                }
+            }
+            if h.dragged()
+                && let (Some(f), Some((held, off))) = (finger, grab)
+                && held == k
+            {
+                let at = (f + off - pr.min) / scale;
+                if let Some(g) = self.doc.as_mut().and_then(|doc| doc.glyph_near(page, [at.x, at.y]))
+                    && g != ends[k]
+                {
+                    let mut moved = ends;
+                    moved[k] = g;
+                    self.set_pick(page, moved, grab, made);
+                }
+            }
+            if h.drag_stopped()
+                && let Some(p) = self.v.pick.as_mut()
+            {
+                p.grab = None;
+            }
+        }
+
+        // The bar above the selection (below it when the selection starts near the top).
+        let clip = ui.clip_rect();
+        if grab.is_some() || !clip.intersects(all) {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let above = all.top() - 52.0;
+        let y = if above > clip.top() + 4.0 { above } else { all.bottom() + 30.0 };
+        let x = all.left().clamp(clip.left() + 8.0, (clip.right() - 220.0).max(clip.left() + 8.0));
+        let mut action = None;
+        egui::Area::new(egui::Id::unique("pdf-pick-bar")).order(egui::Order::Foreground).fixed_pos(egui::pos2(x, y)).show(&ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Copy").clicked() {
+                        action = Some(true);
+                    }
+                    if ui.button("Select all").clicked() {
+                        action = Some(false);
+                    }
+                });
+            });
+        });
+        match action {
+            Some(true) => {
+                let text = self.v.pick.take().map(|p| p.text).unwrap_or_default();
+                crate::links::copy(&text, &ctx);
+            }
+            Some(false) => {
+                let n = self.doc.as_mut().map_or(0, |doc| doc.glyph_count(page));
+                if n > 0 {
+                    self.set_pick(page, [0, n - 1], None, now);
+                }
+            }
+            None => {}
         }
     }
 

@@ -1,0 +1,4 @@
+- New: Scan Slate. Photograph or import pages; they are straightened, cleaned and their text is recognized on the phone. Save as a searchable PDF, Word, PowerPoint, RTF, web page or Markdown.
+- Business cards become contact cards (.vcf): check the details, then Add to Contacts. A QR code on the card fills in the website.
+- PDF: recognize the text of scanned PDFs; long-press to select and copy text.
+- Documents: code view for scripts and config files.

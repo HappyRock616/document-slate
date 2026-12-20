@@ -3,16 +3,18 @@
 //! For each photo:
 //! 1. **Upright**: the photo becomes a one-page PDF at one point per pixel (the engine applies the
 //!    camera's EXIF rotation), and is rendered back to pixels.
-//! 2. **Find the page**: the engine's edge finder looks for the sheet's four corners
-//!    (`camera_edges`). When it isn't sure, the whole photo is kept.
+//! 2. **Find the page**: the sheet is told apart from what it lies on, shadows included, and its
+//!    four corners fitted (`scan_detect`); the engine's edge finder (`camera_edges`) is the
+//!    fallback. When neither is sure, the whole photo is kept.
 //! 3. **Straighten** ("parallax"/keystone correction): the four corners are warped to a rectangle
 //!    (`camera::warp`). The warp is also the crop.
-//! 4. **Clean up**: lighting evened out so the paper turns white, contrast raised, specks dropped
-//!    (`camera_clean`), in color, gray or black and white.
+//! 4. **Clean up**: the light on the paper is measured and divided out so the paper turns white
+//!    whatever the shadows and lamp color, ink made solid, specks dropped (`scan_clean`), in
+//!    color, gray or black and white.
 //! 5. **Solid background**: paper-colored pixels become one solid color (the user's default).
-//! 6. **Page size**: the straightened page's shape is matched to a common size (Letter, Legal,
-//!    A4, A5, envelopes, business cards, receipts). A photo has no absolute scale, so only the
-//!    shape counts: sizes with the same shape (A4, A5, C5, C6) can't be told apart and the most
+//! 6. **Page size**: the sheet's real shape (the camera's tilt taken out) is matched to a common
+//!    size (Letter, Legal, A4, A5, envelopes, business cards, receipts). A photo has no absolute
+//!    scale, so only the shape counts: sizes with the same shape (A4, A5, C5, C6) can't be told apart and the most
 //!    common one is chosen; the user can change it.
 //! 7. **PDF**: one page per photo, JPEG (PNG for black and white), at about 200 dpi.
 //!
@@ -25,11 +27,12 @@
 use std::sync::Arc;
 
 use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
-use pdfcraft_engine::camera_clean::{self, Look, Pixels};
-use pdfcraft_engine::{camera, camera_edges, ImageResolution};
+use pdfcraft_engine::{ImageResolution, camera, camera_edges};
 use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
 
 use crate::PdfError;
+use crate::scan_clean::{self, Shadows, Tone};
+use crate::scan_detect;
 
 /// How a scanned page looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,9 +90,13 @@ const RECEIPT_WIDTH: f64 = 80.0 * MM;
 /// Shapes this much longer than wide are receipts.
 const RECEIPT_FROM: f64 = 2.6;
 /// How close (relative) a shape must be to a size's to snap to it.
-const SNAP: f64 = 0.025;
+const SNAP: f64 = 0.05;
 /// Resolution of the pages written, dots per inch (sharp enough for OCR and printing).
 const OUT_DPI: f64 = 200.0;
+/// Small pages (cards, receipts: the longer side at most [`SMALL_PAGE`] points) are written at
+/// this resolution instead: their print is tiny.
+const SMALL_DPI: f64 = 400.0;
+const SMALL_PAGE: f64 = 6.0 * 72.0;
 /// The most pixels a photo is read with (a 12 MP phone photo is well under this).
 const MAX_PIXELS: f64 = 24_000_000.0;
 /// JPEG quality of the pages.
@@ -166,8 +173,14 @@ pub fn snap_size(w: f64, h: f64) -> Option<(&'static str, f64, f64)> {
     Some((best.0.name, pw, ph))
 }
 
-/// Process one photo (JPEG or PNG bytes) into a clean one-page PDF.
-pub fn scan_photo(name: &str, photo: &[u8], opts: &ScanOptions) -> Result<ScannedPage, PdfError> {
+/// The photo upright (the camera's EXIF rotation applied), as premultiplied RGBA, with its
+/// size. Also for tools that want to see what the scanner sees.
+pub fn upright_photo(name: &str, photo: &[u8]) -> Result<(Vec<u8>, u32, u32), PdfError> {
+    let (_, rgba, w, h) = upright(name, photo)?;
+    Ok((rgba, w, h))
+}
+
+fn upright(name: &str, photo: &[u8]) -> Result<(pdfcraft_engine::Session, Vec<u8>, u32, u32), PdfError> {
     let mut session = pdfcraft_engine::Session::new();
     session.set_javascript(false);
     // One point per pixel, upright (EXIF rotation applied by the engine).
@@ -175,10 +188,7 @@ pub fn scan_photo(name: &str, photo: &[u8], opts: &ScanOptions) -> Result<Scanne
         .create_from_images_with_resolution(&[(name.to_owned(), photo.to_vec())], ImageResolution::Dpi(72.0))
         .map_err(|e| PdfError::Other(format!("couldn't read the photo: {e}")))?;
     let id = session.open("photo.pdf", None, page.clone(), None).map_err(|e| PdfError::Other(format!("couldn't read the photo: {e}")))?;
-    let first = session
-        .get(id)
-        .and_then(|d| d.info.pages.first().cloned())
-        .ok_or_else(|| PdfError::Other("couldn't read the photo".into()))?;
+    let first = session.get(id).and_then(|d| d.info.pages.first().cloned()).ok_or_else(|| PdfError::Other("couldn't read the photo".into()))?;
     let mut r = PageRenderer::new(page, RenderConfig::default());
     let area = f64::from(first.width.max(1.0)) * f64::from(first.height.max(1.0));
     let scale = (MAX_PIXELS / area).sqrt().min(1.0) as f32;
@@ -186,33 +196,52 @@ pub fn scan_photo(name: &str, photo: &[u8], opts: &ScanOptions) -> Result<Scanne
     if let Some(e) = shot.error {
         return Err(PdfError::Other(format!("couldn't read the photo: {e}")));
     }
-    let (w, h) = (shot.width, shot.height);
+    Ok((session, shot.rgba.to_vec(), shot.width, shot.height))
+}
+
+/// Where the sheet is in an upright photo: its corners (top-left, top-right, bottom-right,
+/// bottom-left) and its real width / height when known.
+pub fn find_sheet(rgba: &[u8], w: u32, h: u32) -> Option<([[f64; 2]; 4], Option<f64>)> {
+    if let Some(f) = scan_detect::find_page(rgba, w, h) {
+        return Some((f.quad, Some(f.ratio)));
+    }
+    let quad = camera_edges::detect_document(rgba, w, h)?;
+    Some((quad, None))
+}
+
+/// Process one photo (JPEG or PNG bytes) into a clean one-page PDF.
+pub fn scan_photo(name: &str, photo: &[u8], opts: &ScanOptions) -> Result<ScannedPage, PdfError> {
+    let (session, rgba, w, h) = upright(name, photo)?;
 
     // Find and straighten the sheet.
-    let found = camera_edges::detect_document(&shot.rgba, w, h);
-    let quad = found.unwrap_or([[0.0, 0.0], [f64::from(w), 0.0], [f64::from(w), f64::from(h)], [0.0, f64::from(h)]]);
-    let flat = camera::warp(&shot.rgba, w, h, quad).map_err(PdfError::Other)?;
-    drop(shot);
+    let found = find_sheet(&rgba, w, h);
+    let quad = found.map(|f| f.0).unwrap_or([[0.0, 0.0], [f64::from(w), 0.0], [f64::from(w), f64::from(h)], [0.0, f64::from(h)]]);
+    let flat = camera::warp(&rgba, w, h, quad).map_err(PdfError::Other)?;
+    drop(rgba);
 
-    // Page size from the straightened shape.
-    let (fw, fh) = (f64::from(flat.width), f64::from(flat.height));
+    // The sheet's real shape: the warp's longer side, the other from the measured ratio.
+    let (mut fw, mut fh) = (f64::from(flat.width), f64::from(flat.height));
+    if let Some(Some(r)) = found.map(|f| f.1) {
+        if fw >= fh { fh = fw / r } else { fw = fh * r }
+    }
     let as_shot = ("As shot", fw * 72.0 / OUT_DPI, fh * 72.0 / OUT_DPI);
-    let mut page = finish_page(&session, &flat.rgb, flat.width, flat.height, as_shot, opts)?;
+    let mut page = finish_page(&session, &flat.rgb, flat.width, flat.height, (fw, fh), as_shot, opts)?;
     page.edges_found = found.is_some();
     Ok(page)
 }
 
 /// Steps 4-7 for a straightened picture: page size, clean-up, solid background, one-page PDF.
-/// `as_shot` is the size used for [`SizeChoice::AsShot`] (and when nothing snaps).
+/// `shape` is the sheet's real width and height (any unit); `as_shot` is the size used for [`SizeChoice::AsShot`] (and when nothing snaps).
 fn finish_page(
     session: &pdfcraft_engine::Session,
     rgb_in: &[u8],
     width: u32,
     height: u32,
+    shape: (f64, f64),
     as_shot: (&'static str, f64, f64),
     opts: &ScanOptions,
 ) -> Result<ScannedPage, PdfError> {
-    let (fw, fh) = (f64::from(width), f64::from(height));
+    let (fw, fh) = shape;
     let (size_name, pw, ph) = match opts.size {
         SizeChoice::AsShot => as_shot,
         SizeChoice::Fixed(s) => {
@@ -222,34 +251,37 @@ fn finish_page(
         SizeChoice::Auto => snap_size(fw, fh).unwrap_or(as_shot),
     };
 
-    // Pixels for the page at OUT_DPI (the picture is stretched to the page's shape when a size
+    // Pixels for the page at OUT_DPI (SMALL_DPI for small pages) (the picture is stretched to the page's shape when a size
     // was snapped or chosen; the snap allows only a small difference).
-    let (tw, th) = (((pw / 72.0) * OUT_DPI).round().max(1.0) as u32, ((ph / 72.0) * OUT_DPI).round().max(1.0) as u32);
+    let dpi = if pw.max(ph) <= SMALL_PAGE { SMALL_DPI } else { OUT_DPI };
+    let (tw, th) = (((pw / 72.0) * dpi).round().max(1.0) as u32, ((ph / 72.0) * dpi).round().max(1.0) as u32);
     let rgb = resize_rgb(rgb_in, width, height, tw, th);
 
     let bg = opts.background;
     let (layout, pixels, format) = match opts.look {
         ScanLook::Photo => (ChannelLayout::Rgb, rgb, Format::Jpeg),
         look => {
-            let engine_look = match look {
-                ScanLook::Gray => Look::Greyscale,
-                ScanLook::BlackWhite => Look::BlackWhite,
-                _ => Look::Colour,
+            let tone = match look {
+                ScanLook::Gray => Tone::Gray,
+                ScanLook::BlackWhite => Tone::BlackWhite,
+                _ => Tone::Color,
             };
-            let cleaned = camera_clean::apply(&rgb, tw, th, engine_look, opts.level)
+            let card = size_name.starts_with("Business card") || size_name == "ID card";
+            let shadows = if card { Shadows::Gentle } else { Shadows::Deep };
+            let mut px = scan_clean::clean(&rgb, tw as usize, th as usize, tone, opts.level, shadows)
                 .ok_or_else(|| PdfError::Other("the page couldn't be cleaned up".into()))?;
             let grey_bg = bg[0] == bg[1] && bg[1] == bg[2];
-            match cleaned {
-                Pixels::Rgb(mut px) => {
+            match tone {
+                Tone::Color => {
                     solid_background_rgb(&mut px, bg);
                     (ChannelLayout::Rgb, px, Format::Jpeg)
                 }
-                Pixels::Grey(mut px) if grey_bg => {
+                _ if grey_bg => {
                     solid_background_grey(&mut px, bg[0]);
                     let f = if look == ScanLook::BlackWhite { Format::Png } else { Format::Jpeg };
                     (ChannelLayout::Gray, px, f)
                 }
-                Pixels::Grey(px) => {
+                _ => {
                     // A colored background on a gray page: the page becomes RGB.
                     let mut out: Vec<u8> = px.iter().flat_map(|&g| [g, g, g]).collect();
                     solid_background_rgb(&mut out, bg);
@@ -263,7 +295,7 @@ fn finish_page(
         .map_err(|e| PdfError::Other(format!("couldn't encode the page: {e}")))?;
     let file = if format == Format::Png { "scan.png" } else { "scan.jpg" };
     let pdf = session
-        .create_from_images_with_resolution(&[(file.to_owned(), encoded)], ImageResolution::Dpi(OUT_DPI))
+        .create_from_images_with_resolution(&[(file.to_owned(), encoded)], ImageResolution::Dpi(dpi))
         .map_err(|e| PdfError::Other(format!("couldn't make the page: {e}")))?;
     Ok(ScannedPage { pdf: Arc::unwrap_or_clone(pdf), size_name, width_pt: pw, height_pt: ph, edges_found: false })
 }
@@ -297,7 +329,7 @@ pub fn scan_pdf(name: &str, bytes: &[u8], opts: &ScanOptions, mut progress: impl
                 return Err(PdfError::Other(format!("page {} couldn't be drawn: {e}", p + 1)));
             }
             let rgb: Vec<u8> = shot.rgba.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
-            out.push(finish_page(&session, &rgb, shot.width, shot.height, ("As shot", wpt, hpt), opts)?);
+            out.push(finish_page(&session, &rgb, shot.width, shot.height, (wpt, hpt), ("As shot", wpt, hpt), opts)?);
         }
         progress(p + 1, total);
     }
@@ -439,8 +471,17 @@ mod tests {
     /// A synthetic photo: a white sheet with dark "text" bars, tilted, on a dark table.
     fn synthetic_photo() -> Vec<u8> {
         let (w, h) = (900u32, 1200u32);
-        // Sheet corners (a Letter-shaped quad, slightly in perspective).
-        let quad = [[150.0, 120.0], [760.0, 160.0], [800.0, 1000.0], [110.0, 1050.0]];
+        // Sheet corners: a Letter sheet (8.5 × 11) seen by a phone camera, tilted 15° and turned
+        // a little.
+        let f = 0.8 * f64::from(h);
+        let (tc, ts) = (15f64.to_radians().cos(), 15f64.to_radians().sin());
+        let (rc, rs) = (4f64.to_radians().cos(), 4f64.to_radians().sin());
+        let at = |x: f64, y: f64| {
+            let (x, y) = (x * rc - y * rs, x * rs + y * rc);
+            let z = 14.5 + y * ts;
+            [f64::from(w) / 2.0 + f * x / z, f64::from(h) / 2.0 + f * y * tc / z]
+        };
+        let quad = [at(-4.25, -5.5), at(4.25, -5.5), at(4.25, 5.5), at(-4.25, 5.5)];
         let inside = |x: f64, y: f64| {
             (0..4).all(|i| {
                 let (a, b): ([f64; 2], [f64; 2]) = (quad[i], quad[(i + 1) % 4]);

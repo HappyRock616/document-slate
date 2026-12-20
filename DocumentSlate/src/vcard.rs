@@ -68,6 +68,7 @@ pub fn parse(lines: &[(String, f64)]) -> Contact {
     //    line is sorted in step 2.
     let mut rest: Vec<(String, f64)> = Vec::new();
     for (n, (text, size)) in lines.iter().enumerate() {
+        let text = mend_web(text);
         let mut words: Vec<&str> = Vec::new();
         for raw in text.split_whitespace() {
             let tok = strip_label(raw);
@@ -167,6 +168,17 @@ pub fn parse(lines: &[(String, f64)]) -> Contact {
         if let Some(j) = (0..rest.len()).filter(|&j| !used[j] && rest[j].1 >= 0.9 * name_size).max_by(|&a, &b| rest[a].1.total_cmp(&rest[b].1)) {
             c.org = rest[j].0.clone();
             used[j] = true;
+        }
+    }
+
+    // The e-mail's domain is usually the web site's: one the recognizer cut short or misread
+    // by a letter or two ("acme.co" for "acme.com") is put right.
+    let sites: Vec<String> = c.urls.iter().map(|u| host(u).trim_start_matches("www.").to_lowercase()).collect();
+    for e in &mut c.emails {
+        if let Some((local, domain)) = e.split_once('@')
+            && let Some(site) = sites.iter().find(|s| s.as_str() != domain && s.len() >= 8 && (s.starts_with(domain) || edit_distance(s, domain) <= 2))
+        {
+            *e = format!("{local}@{site}");
         }
     }
 
@@ -426,6 +438,8 @@ fn strip_label(tok: &str) -> &str {
 fn as_email(tok: &str) -> Option<String> {
     let t = tok.strip_prefix("mailto:").unwrap_or(tok);
     let (local, domain) = t.split_once('@')?;
+    // A "t" in a thin font is often read as ":".
+    let domain = &domain.replace(':', "t");
     let ok_local = !local.is_empty() && local.chars().all(|c| c.is_alphanumeric() || "._%+-'".contains(c));
     let ok_domain = domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.') && domain.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-');
     (ok_local && ok_domain).then(|| format!("{local}@{}", domain.to_lowercase()))
@@ -447,6 +461,65 @@ fn as_url(tok: &str) -> Option<String> {
         && (lower.starts_with("www.") || TLDS.contains(&tld))
         && labels[labels.len() - 2].chars().any(|c| c.is_ascii_alphabetic());
     plausible.then(|| format!("https://{}", tok.trim_end_matches('/')))
+}
+
+/// A line with a web address the recognizer broke put back together: "www magswitch com" (dots
+/// read as spaces) and "WW wacme.com" (one dot lost, the "www" split) become "www.….com".
+fn mend_web(line: &str) -> String {
+    let toks: Vec<&str> = line.split_whitespace().collect();
+    let w_only = |t: &str| {
+        let core = t.trim_end_matches('.');
+        !core.is_empty() && core.len() <= 3 && core.chars().all(|c| matches!(c, 'w' | 'W'))
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        // A run of tokens made of w's only, at most three w's in all.
+        let mut j = i;
+        let mut ws = 0;
+        while j < toks.len() && w_only(toks[j]) && ws + toks[j].trim_end_matches('.').len() <= 3 {
+            ws += toks[j].trim_end_matches('.').len();
+            j += 1;
+        }
+        if j > i && j < toks.len() {
+            let next = toks[j];
+            let lead = next.chars().take_while(|c| matches!(c, 'w' | 'W')).count();
+            // "WW" + "wacme.com": the missing w's start the next token.
+            if next.contains('.') && ws < 3 && lead >= 3 - ws {
+                out.push(format!("www.{}", next[3 - ws..].trim_start_matches('.')));
+                i = j + 1;
+                continue;
+            }
+            // "www" + "acme" (+ "corp") + "com": the dots were read as spaces.
+            if ws == 3 {
+                let parts: Vec<&str> = toks[j..].iter().take(3).copied().take_while(|t| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).collect();
+                if let Some(k) = (1..parts.len()).rev().find(|&k| TLDS.contains(&parts[k].to_lowercase().as_str())) {
+                    out.push(format!("www.{}", parts[..=k].join(".")));
+                    i = j + k + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(toks[i].to_owned());
+        i += 1;
+    }
+    out.join(" ")
+}
+
+/// Edits (insert, delete, change one letter) between two short strings.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != cb)).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
 }
 
 /// A web address compared without its scheme, "www." and a final slash.
@@ -776,6 +849,20 @@ mod tests {
         assert_eq!(c.emails, ["jordan.rivera@harborview.example"]);
         let c = parse(&lines(&[("Jordan Rivera", 14.0), ("write rivera@harborview.example", 8.0)]));
         assert_eq!(c.emails, ["rivera@harborview.example"]);
+    }
+
+    #[test]
+    fn a_broken_web_address_and_email_are_mended() {
+        // OCR slips seen on real cards (fictional names): the dots of "www.harborview.com" read
+        // as spaces, a "www." split and its dot lost, a "t" read as ":" and an e-mail cut short.
+        let c = parse(&lines(&[("Jordan Rivera", 12.0), ("www harborview com", 8.0)]));
+        assert_eq!(c.urls, vec!["https://www.harborview.com"]);
+        let c = parse(&lines(&[("Jordan Rivera", 12.0), ("JRivera@Harborboa:s.co", 8.0), ("WW wharborboats.com", 7.0)]));
+        assert_eq!(c.urls, vec!["https://www.harborboats.com"]);
+        assert_eq!(c.emails, vec!["JRivera@harborboats.com"]);
+        // A real "w" word is left alone.
+        let c = parse(&lines(&[("Jordan Rivera", 12.0), ("w wikipedia.org", 8.0)]));
+        assert_eq!(c.urls, vec!["https://wikipedia.org"]);
     }
 
     #[test]

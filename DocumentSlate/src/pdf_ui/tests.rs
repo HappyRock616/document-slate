@@ -109,6 +109,30 @@ fn write_sample_pdf_when_asked() {
 }
 
 #[test]
+fn long_press_picks_a_word_and_handles_stretch_it() {
+    let mut s = open();
+    s.v.query = "Results".into();
+    s.run_search();
+    let r = s.v.hits[0].rects[0];
+    let mid = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+    // A long press in the middle of the word picks the whole word.
+    let (a, b) = s.doc.as_mut().unwrap().word_near(2, mid, 6.0).expect("a word under the finger");
+    assert!(s.set_pick(2, [a, b], None, 0.0));
+    assert_eq!(s.v.pick.as_ref().unwrap().text, "Results");
+    // Far from any text there is nothing to pick (the press reads barcodes instead).
+    assert!(s.doc.as_mut().unwrap().word_near(2, [600.0, 780.0], 6.0).is_none());
+    // Select all takes the page's whole text, in either order of the ends.
+    let n = s.doc.as_mut().unwrap().glyph_count(2);
+    assert!(s.set_pick(2, [n - 1, 0], None, 0.0));
+    let all = s.v.pick.as_ref().unwrap().text.clone();
+    assert!(all.contains("Results") && all.len() > "Results".len(), "{all}");
+    assert_eq!(all, s.doc.as_mut().unwrap().page_text(2).unwrap().trim_end());
+    // Editing drops the selection; so does a new page list.
+    s.v.pages_changed(3);
+    assert!(s.v.pick.is_none());
+}
+
+#[test]
 fn opens_renders_and_searches() {
     let mut s = open();
     assert_eq!(s.page_count(), 3);

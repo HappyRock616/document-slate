@@ -39,6 +39,8 @@ mod fill_sign;
 mod geom;
 mod ocr;
 pub mod scan;
+pub mod scan_clean;
+pub mod scan_detect;
 pub mod scan_card;
 pub mod scan_export;
 mod pages;
