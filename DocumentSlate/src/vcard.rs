@@ -170,6 +170,14 @@ pub fn parse(lines: &[(String, f64)]) -> Contact {
             used[j] = true;
         }
     }
+    // Still none: the one line left in capitalized words (no digits) is the company; with
+    // several, it can't be told from a slogan.
+    if c.org.is_empty()
+        && let [i] = (0..rest.len()).filter(|&i| !used[i] && looks_like_name(&rest[i].0)).collect::<Vec<_>>()[..]
+    {
+        c.org = rest[i].0.clone();
+        used[i] = true;
+    }
 
     // The e-mail's domain is usually the web site's: one the recognizer cut short or misread
     // by a letter or two ("acme.co" for "acme.com") is put right.
@@ -863,6 +871,16 @@ mod tests {
         // A real "w" word is left alone.
         let c = parse(&lines(&[("Jordan Rivera", 12.0), ("w wikipedia.org", 8.0)]));
         assert_eq!(c.urls, vec!["https://wikipedia.org"]);
+    }
+
+    #[test]
+    fn the_one_line_left_in_capitals_is_the_company() {
+        let card = [("Riley Morgan", 14.0), ("Lead Boat Builder", 8.0), ("Harbor Light Boatworks", 8.0), ("555-0142", 7.0), ("riley@example.com", 7.0)];
+        let c = parse(&lines(&card));
+        assert_eq!((c.name.as_str(), c.title.as_str(), c.org.as_str()), ("Riley Morgan", "Lead Boat Builder", "Harbor Light Boatworks"));
+        // Two such lines: one may be a slogan, so neither is guessed.
+        let c = parse(&lines(&[("Riley Morgan", 14.0), ("Harbor Light Boatworks", 8.0), ("Built By Hand", 8.0)]));
+        assert_eq!(c.org, "");
     }
 
     #[test]

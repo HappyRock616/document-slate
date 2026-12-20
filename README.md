@@ -1,30 +1,34 @@
 # Document Slate
 
-![Document Slate: an office suite for Android. Free, no ads, no tracking, no AI.](DocumentSlate/docs/images/hero.png)
+![Document Slate: office suite and document scanner for Android. One engine, barcodes everywhere, offline text recognition.](DocumentSlate/docs/images/hero.png)
 
-A privacy-respecting office suite for Android: **free, no ads, no telemetry, no built-in AI.**
+A private office suite and document scanner for Android: **free, no ads, no tracking, no internet
+permission, no generative AI.**
 
-One app, four tools:
+What makes it different:
 
-| Tool      | For                         | Accent  |
-|-----------|-----------------------------|---------|
-| Word Slate | Documents (.docx .odt .rtf .txt) | Blue |
-| Grid Slate | Spreadsheets (.xlsx .xls .ods .csv) | Green |
-| Deck Slate | Presentations (.pptx .ppsx; opens .ppt) | Orange |
-| Page Slate | PDF: comments, forms, fill and sign, certificate signatures | Red |
+- **One engine for five tools.** Word Slate (documents), Grid Slate (spreadsheets), Deck Slate
+  (slides), Page Slate (PDF) and Scan Slate share one back end and the same libraries: they look
+  and work alike, and the whole suite stays small.
+- **Barcodes in every tool.** Insert QR, Data Matrix, Aztec, PDF417, Code 128/39, EAN-13 and UPC-A
+  codes in any document, sheet, slide or PDF, and tap a code in any file to read it.
+- **Scanning with offline text recognition.** Scan Slate finds the page, straightens it, snaps it
+  to its paper size and turns it white; the text becomes selectable and searchable. Business cards
+  become contacts. All of it runs on the phone.
 
-Files open in a fast viewer; editing loads only when you tap Edit. Printing goes through Android's
-own print system to printers on your local network — no cloud.
-
-Also in every tool: links and QR codes / barcodes in documents open with a tap (web addresses go to
-your default browser), and Insert › Barcode makes QR, Data Matrix, Aztec, PDF417, Code 128/39,
-EAN-13 and UPC-A codes.
+| Tool       | For                                                        |
+|------------|------------------------------------------------------------|
+| Word Slate | Documents (.docx .odt .rtf .txt)                           |
+| Grid Slate | Spreadsheets (.xlsx .xls .ods .csv)                        |
+| Deck Slate | Presentations (.pptx .ppsx; opens .ppt)                    |
+| Page Slate | PDF: select text, comments, forms, fill and sign, printing |
+| Scan Slate | Pages and cards to searchable PDF, Word, slides or contacts |
 
 Status: **0.3.0**, the same build on GitHub and in the Google Play closed test. Download the signed APK from [Releases](https://github.com/HappyRock616/document-slate/releases),
 or add this repository to [Obtainium](https://github.com/ImranR98/Obtainium) for automatic updates.
 Google Play testers: join [the test group](https://groups.google.com/g/document-slate-testers/about). Planned: F-Droid.
 
-![Start screen, Word Slate, Grid Slate, Deck Slate and Page Slate](DocumentSlate/docs/images/gallery.png)
+![Start screen, Scan Slate, text selection, business card to contact, barcodes](DocumentSlate/docs/images/gallery.png)
 
 ## Repository layout
 

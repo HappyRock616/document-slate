@@ -30,6 +30,9 @@ const MIN_CORNER: f64 = 62.0;
 /// Shadowed paper and background must differ at least this much on a natural-log scale (a
 /// factor of about 1.8).
 const SHADOW_SPLIT: f64 = 0.6;
+/// The biggest brightness change between neighboring pixels of the shrunk photo that still
+/// counts as a shadow fading in (natural-log scale, about 3%).
+const SMOOTH_STEP: f32 = 0.03;
 
 /// A sheet found in a photo.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,16 +127,24 @@ fn sheet_region(rgba: &[u8], w: usize, h: usize) -> Option<(Vec<bool>, usize, us
     let mut seed_area = piece.clone();
     fill_holes(&mut seed_area, sw, sh);
     let mut region = seed_area.clone();
-    if let Some(mut grown) = with_shadows(&piece, &seed_area, &wk.lum, sw, sh) {
-        fill_holes(&mut grown, sw, sh);
-        // A shadow is part of the sheet, so the sheet with it must be a better four-cornered
-        // shape than without it; growing into the background (a lamp-lit table) makes a blob.
-        if let (Some(before), Some(after)) = (squareness(&seed_area, sw, sh), squareness(&grown, sw, sh))
-            && after >= 0.9
-            && after >= before - 0.03
-        {
-            region = grown;
-        }
+    // A shadow is part of the sheet, so the sheet with it must be a better four-cornered shape
+    // than without it; growing into the background (a lamp-lit table) makes a blob.
+    let before = squareness(&seed_area, sw, sh);
+    let accept = |grown: &mut Vec<bool>| {
+        fill_holes(grown, sw, sh);
+        let after = squareness(grown, sw, sh);
+        matches!((before, after), (Some(b), Some(a)) if a >= 0.9 && a >= b - 0.03)
+    };
+    // The shadow as a whole first; on a mid-tone table, where shadowed paper is about as dark
+    // as the lit table, by following the paper's brightness across the shadow instead.
+    if let Some(mut grown) = with_shadows(&piece, &seed_area, &wk.lum, sw, sh)
+        && accept(&mut grown)
+    {
+        region = grown;
+    } else if let Some(mut grown) = smooth_shadows(&seed_area, &wk.lum, sw, sh)
+        && accept(&mut grown)
+    {
+        region = grown;
     }
     // Thin things touching the sheet (a cable, a lit strip of table) are cut off.
     let opened = dilate(&erode(&region, sw, sh, 3), sw, sh, 3);
@@ -339,6 +350,40 @@ fn with_shadows(piece: &[bool], seed_area: &[bool], lum: &[f32], w: usize, h: us
         }
     }
     Some(region)
+}
+
+/// The sheet grown into its shadow by small steps: a neighbor joins when its brightness is
+/// within [`SMOOTH_STEP`] (natural-log scale) of the pixel it is reached from and it lies on no
+/// edge (its brightness changes that little in every direction), so a shadow that fades in is
+/// followed and the sheet's edge stops it, even where a slanted edge fades along its length.
+/// `None` when nothing was added.
+fn smooth_shadows(seed_area: &[bool], lum: &[f32], w: usize, h: usize) -> Option<Vec<bool>> {
+    let ln: Vec<f32> = lum.iter().map(|&v| (v.max(0.0) + 1.0).ln()).collect();
+    let at = |x: usize, y: usize| ln[y * w + x];
+    let flat: Vec<bool> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let across = (at((x + 1).min(w - 1), y) - at(x.saturating_sub(1), y)).abs();
+            let down = (at(x, (y + 1).min(h - 1)) - at(x, y.saturating_sub(1))).abs();
+            across.max(down) / 2.0 <= SMOOTH_STEP
+        })
+        .collect();
+    let mut region = seed_area.to_vec();
+    let mut stack: Vec<usize> = (0..w * h).filter(|&i| region[i]).collect();
+    let mut added = 0usize;
+    while let Some(i) = stack.pop() {
+        for (nx, ny) in neighbors(i % w, i / w, w, h) {
+            let j = ny * w + nx;
+            if !region[j] && flat[j] && (ln[j] - ln[i]).abs() <= SMOOTH_STEP {
+                region[j] = true;
+                added += 1;
+                stack.push(j);
+            }
+        }
+    }
+    // Thin strands along the grain of a table are not paper.
+    let region = dilate(&erode(&region, w, h, 2), w, h, 2);
+    (added > 0).then_some(region)
 }
 
 /// How well a region fills the biggest four-cornered shape inside its outline (1 = exactly).
@@ -610,6 +655,30 @@ mod tests {
         let (w, h) = (900, 1200);
         let quad = [[80.0, 90.0], [820.0, 110.0], [800.0, 1100.0], [100.0, 1080.0]];
         let f = find_page(&photo(w, h, quad, true), w as u32, h as u32).expect("found");
+        for (a, b) in f.quad.iter().zip(quad) {
+            assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 12.0, "{:?} vs {:?}", f.quad, quad);
+        }
+    }
+
+    #[test]
+    fn a_shadow_on_a_mid_tone_table_is_followed_to_the_edge() {
+        // A tilted sheet on a mid-gray table; a shadow darkens the right side so much that the
+        // shadowed paper is about as dark as the lit table.
+        let (w, h) = (900usize, 1200usize);
+        let quad = [[120.0, 140.0], [800.0, 110.0], [830.0, 1060.0], [90.0, 1090.0]];
+        let inside = |x: f64, y: f64| (0..4).all(|i| cross(quad[i], quad[(i + 1) % 4], [x, y]) >= 0.0);
+        let mut px = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let noise = ((x * 7919 + y * 104_729) % 13) as f64 - 6.0;
+                let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
+                let v = if inside(fx, fy) { 230.0 } else { 120.0 + noise };
+                let shade = 1.0 - 0.5 * ((fx / w as f64 - 0.45) / 0.5).clamp(0.0, 1.0);
+                let v = (v * shade).clamp(0.0, 255.0) as u8;
+                px.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let f = find_page(&px, w as u32, h as u32).expect("found");
         for (a, b) in f.quad.iter().zip(quad) {
             assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 12.0, "{:?} vs {:?}", f.quad, quad);
         }

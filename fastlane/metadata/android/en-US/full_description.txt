@@ -1,23 +1,11 @@
-Document Slate is a free office suite for Android that respects your privacy. No ads, no tracking, no accounts and no built-in AI. The app has no internet permission at all: your files never leave your phone.
+Document Slate is a free office suite and document scanner. It has no internet permission: your files never leave your phone. No ads, no tracking, no accounts, no generative AI.
 
-One app, four tools:
+What makes it different:
 
-* Word Slate: documents (DOCX, ODT, RTF, TXT; opens DOC)
-* Grid Slate: spreadsheets (XLSX, XLS, XLSB, ODS, CSV)
-* Deck Slate: presentations (PPTX, PPSX; opens PPT) with slideshow
-* Page Slate: PDF viewing, comments, forms, fill and sign, page tools
+* One engine for five tools. Word Slate (documents), Grid Slate (spreadsheets), Deck Slate (slides), Page Slate (PDF) and Scan Slate share one back end and the same libraries, so they look and work alike and the suite stays small.
+* Barcodes in every tool. Insert QR codes and barcodes in any document, sheet, slide or PDF, and tap a code in any file to read it.
+* Scanning with offline text recognition. Pages are found, straightened, sized and cleaned to white paper; the text becomes selectable and searchable. Business cards become contacts.
 
-Features:
+Also: DOCX, ODT, RTF, XLSX, ODS, CSV, PPTX and PDF; PDF forms, fill and sign; printing to printers on your local network; offline spelling check; dark and light themes.
 
-* Files open in a fast viewer; editing loads only when you tap Edit
-* Folder tabs for Recent, Downloads, Documents, Pictures and more
-* Touch-friendly edit tabs for text, paragraphs, cells, formulas, slides and shapes
-* Spelling check with offline dictionaries
-* Print to printers on your local network through Android's print system
-* Save, Save as and export to PDF
-* Full-fidelity guard: the app never silently drops pictures, charts or other content when it saves
-* Certificate signatures for PDFs, with keys kept in the Android Keystore
-* Create QR codes and barcodes, and tap codes and links in documents to read or open them
-* Dark and light themes
-
-Document Slate is built on the open-source ArtCraft document engines (MIT OR Apache-2.0). It is not affiliated with ArtCraft.
+Built on the open-source ArtCraft document engines (MIT OR Apache-2.0). Not affiliated with ArtCraft.
