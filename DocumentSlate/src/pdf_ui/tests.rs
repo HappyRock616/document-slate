@@ -411,3 +411,20 @@ fn new_blank_document() {
     assert!(!s.can_save_in_place(), "a new file goes to Save as");
     assert_eq!(s.default_ext(), "pdf");
 }
+
+#[test]
+fn the_pages_follow_the_scanner_beam() {
+    use super::view::follow_offset;
+    // The upper part of the first screen: nothing moves.
+    assert_eq!(follow_offset(0.0, 300.0, 800.0, 5000.0, 0.03), 0.0);
+    // Further down the pages move up under it, smoothly, and stop at the end.
+    let step = follow_offset(0.0, 1000.0, 800.0, 5000.0, 0.03);
+    assert!(step > 0.0 && step < 520.0);
+    let mut off = 0.0;
+    for _ in 0..300 {
+        off = follow_offset(off, 5000.0, 800.0, 5000.0, 0.03);
+    }
+    assert!((off - 4200.0).abs() < 1.0, "{off}");
+    // Shorter than the screen: it stays.
+    assert_eq!(follow_offset(0.0, 700.0, 800.0, 750.0, 0.03), 0.0);
+}

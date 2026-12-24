@@ -89,8 +89,9 @@ pub enum FileAction {
     SaveCopy { suffix: &'static str, adopt: bool },
     /// Insert › Barcode: open the barcode maker (the picture is inserted when it's made).
     InsertBarcode,
-    /// Scan Slate: take a photo with Android's camera app (it arrives like a picked image).
-    TakePhoto,
+    /// Scan Slate: open the scan camera (its photos arrive like picked images). `pages`: how many
+    /// the scan has already; `size`: the paper size its frame starts with.
+    TakePhoto { pages: usize, size: String },
 }
 
 /// Which Insert item's input row is open under the Insert tools.

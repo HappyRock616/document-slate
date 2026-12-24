@@ -3,8 +3,10 @@
 ## Already compliant
 - targetSdk 37 (Play requires 36 for new apps and updates from Aug 31, 2026).
 - Native library 16 KB page aligned (NDK r30; required for updates from Feb 1, 2027).
-- One permission (`play` flavor): USE_BIOMETRIC (normal, no prompt) for the digital-ID unlock
-  prompt. No INTERNET. File/photo access via SAF and Photo Picker. (The `full` flavor adds
+- Two permissions (`play` flavor): USE_BIOMETRIC (normal, no prompt) for the digital-ID unlock
+  prompt, and CAMERA (since 0.3.1; Android asks on first use) for Scan Slate's camera screen, only
+  while it is open. Camera features are declared `required="false"`, so no device is filtered out.
+  Data safety stays "no data collected": photos are processed on the device only. No INTERNET. File/photo access via SAF and Photo Picker. (The `full` flavor adds
   MANAGE_EXTERNAL_STORAGE; it is not uploaded to Play.)
 - Keep screen on = window flag `FLAG_KEEP_SCREEN_ON` (Java `setKeepScreenOn`), only while a
   document is open and the preference is on (off by default). No permission, not a wake lock;

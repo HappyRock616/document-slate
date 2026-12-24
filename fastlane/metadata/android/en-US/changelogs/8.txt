@@ -1,0 +1,6 @@
+- Scan Slate has its own camera: take page after page, with a page counter, and press Done once.
+- Re-do the last page, or tap any small picture to check it and re-do that page.
+- A paper frame, like the corner of a photocopier, for Letter, A4, Legal, cards and envelopes.
+- One red scanner bar runs from the first page to the last as the progress bar.
+- Light button for dark rooms.
+- New permission: Camera, only for scanning. Still no internet permission.

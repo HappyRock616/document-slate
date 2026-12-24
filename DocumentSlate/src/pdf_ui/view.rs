@@ -166,6 +166,8 @@ pub(super) struct View {
     jump: bool,
     /// Scanner beams over pages being read (Scan Slate): (page, how far down, 0..1).
     pub beams: Vec<(usize, f32)>,
+    /// Keep the beam in view (until the user scrolls).
+    pub follow_beam: bool,
     /// Text selected for copying.
     pub pick: Option<Pick>,
 }
@@ -202,6 +204,7 @@ impl Default for View {
             focus_search: false,
             jump: false,
             beams: Vec::new(),
+            follow_beam: true,
             pick: None,
         }
     }
@@ -215,6 +218,21 @@ impl View {
         self.thumb_flight.clear();
         self.sent = None;
         self.pick = None;
+    }
+
+    /// The same document, made again (Scan Slate, when a page is done): go on where `old` was.
+    /// `from[i]` is the page of `old` that page `i` was; its picture shows until the new one is
+    /// drawn. Call it when this view's own pages are known.
+    pub fn go_on_from(&mut self, mut old: View, from: &[Option<usize>]) {
+        for (slot, from) in self.textures.iter_mut().zip(from) {
+            *slot = from.and_then(|i| old.textures.get_mut(i)).and_then(Option::take).map(|t| PageTex { generation: 0, ..t });
+        }
+        self.zoom = old.zoom;
+        self.night = old.night;
+        self.follow_beam = old.follow_beam;
+        self.last_offset = old.last_offset;
+        self.last_view_h = old.last_view_h;
+        self.current_page = old.current_page;
     }
 
     /// The page list changed (count, sizes or order): old pictures may belong to other pages.
@@ -259,6 +277,16 @@ fn draw_beam(painter: &egui::Painter, page: Rect, at: f32) {
     band(y, 140, y + 12.0, 0);
     painter.line_segment([egui::pos2(l, y), egui::pos2(r, y)], Stroke::new(2.0, Color32::from_rgb(244, 67, 54)));
     painter.line_segment([egui::pos2(l, y), egui::pos2(r, y)], Stroke::new(0.8, Color32::from_rgb(255, 205, 200)));
+}
+
+/// Where to scroll next to keep the scanner beam at `beam_y` in view: it runs down the upper part
+/// of the screen first, then the pages move up under it.
+pub(super) fn follow_offset(now: f32, beam_y: f32, view_h: f32, total_h: f32, dt: f32) -> f32 {
+    let target = (beam_y - view_h * 0.6).min(total_h - view_h).max(0.0);
+    if (target - now).abs() < 0.5 {
+        return now;
+    }
+    now + (target - now) * (1.0 - (-6.0 * dt).exp())
 }
 
 fn to_rect(r: &ViewRect) -> Rect {
@@ -509,6 +537,20 @@ impl PdfScreen {
         } else if let Some(off) = self.v.set_offset.take() {
             area = area.vertical_scroll_offset(off);
         }
+        // Follow the scanner beam down the pages, until the user scrolls or zooms.
+        let mut followed = false;
+        if let (true, Some(&(page, at))) = (self.v.follow_beam, self.v.beams.first()) {
+            let (by_hand, dt) = ctx.input(|i| (i.pointer.is_decidedly_dragging() || i.smooth_scroll_delta != egui::Vec2::ZERO, i.stable_dt.min(0.1)));
+            if by_hand || pinch != 1.0 {
+                self.v.follow_beam = false;
+            } else if let (Some(top), Some(p)) = (tops.get(page), self.cache.pages.get(page)) {
+                let off = follow_offset(self.v.last_offset, top + p.height * scale * at, view_h, total_h, dt);
+                followed = off != self.v.last_offset;
+                if followed {
+                    area = area.vertical_scroll_offset(off);
+                }
+            }
+        }
 
         let accent = cx.accent;
         let paper = if self.v.night { Color32::from_rgb(NIGHT_PAGE[0], NIGHT_PAGE[1], NIGHT_PAGE[2]) } else { Color32::WHITE };
@@ -636,7 +678,8 @@ impl PdfScreen {
             }
             viewport
         });
-        self.v.scrolled = (out.inner.min.y - self.v.last_offset).abs() > 0.5 && self.v.last_view_h > 0.0;
+        // (Following the beam isn't the user scrolling.)
+        self.v.scrolled = !followed && (out.inner.min.y - self.v.last_offset).abs() > 0.5 && self.v.last_view_h > 0.0;
         if self.v.scrolled || !self.editing {
             let mid = out.inner.center().y;
             self.v.current_page = tops.iter().rposition(|t| *t <= mid).unwrap_or(0);

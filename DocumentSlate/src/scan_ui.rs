@@ -1,12 +1,13 @@
 //! Scan Slate (the fifth app, purple): photograph documents and get a clean, searchable PDF.
 //!
-//! - Opens straight into the camera (Android's own camera app: no camera permission needed);
-//!   "Import" takes saved pictures and PDFs (Android's file picker, several at once).
+//! - Opens straight into the camera (ScanCameraActivity.java: page after page with a counter,
+//!   re-do and a paper size frame); "Import" takes saved pictures and PDFs (Android's file picker, several at once).
 //! - Each photo, on a background thread: the sheet's edges are found, the page is straightened
 //!   (perspective correction), cleaned up, its background made one solid color, its size snapped
-//!   to a common one (Letter, A4, envelope, business card, receipt…). The cleaned page shows
-//!   at once; then its text is recognized (OCR) and added as an invisible, searchable layer,
-//!   while a red scanner beam moves down the page as the progress bar. See `slate_pdf::scan`.
+//!   to a common one (Letter, A4, envelope, business card, receipt…), then its text is recognized
+//!   (OCR) and added as an invisible, searchable layer. See `slate_pdf::scan`.
+//! - The photos show at once, as taken. One red scanner beam is the progress bar: it starts at the
+//!   top of the first page and ends at the bottom of the last, and pages are finished as it passes.
 //! - An imported PDF: pages that already have text are kept as they are; picture-only pages (an
 //!   old scan) are cleaned up and recognized like photos (no edge finding: they are flat).
 //! - The pages show as a PDF; Save writes a PDF (through Android's "save to" screen).
@@ -19,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use eframe::egui;
@@ -80,11 +81,13 @@ struct Prefs {
     /// How fast this device recognizes text: seconds per √(square inch) of page, measured on
     /// earlier pages (0 = not measured yet). Paces the scanner beam.
     ocr_pace: f32,
+    /// How long this device takes to clean one photo, in seconds (0 = not measured yet).
+    clean_pace: f32,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { look: "Color".into(), background: BACKGROUNDS[0].1, size: "auto".into(), ocr: true, format: "pdf".into(), ocr_pace: 0.0 }
+        Prefs { look: "Color".into(), background: BACKGROUNDS[0].1, size: "auto".into(), ocr: true, format: "pdf".into(), ocr_pace: 0.0, clean_pace: 0.0 }
     }
 }
 
@@ -106,12 +109,16 @@ impl Prefs {
     }
     fn options(&self) -> ScanOptions {
         let look = ScanLook::ALL.into_iter().find(|l| l.label() == self.look).unwrap_or_default();
-        let size = match self.size.as_str() {
-            "auto" => SizeChoice::Auto,
-            "as-shot" => SizeChoice::AsShot,
-            name => scan::SIZES.iter().find(|s| s.name == name).map_or(SizeChoice::Auto, |s| SizeChoice::Fixed(*s)),
-        };
-        ScanOptions { look, background: self.background, size, ..ScanOptions::default() }
+        ScanOptions { look, background: self.background, size: size_choice(&self.size), ..ScanOptions::default() }
+    }
+}
+
+/// The paper size called `name`: "auto", "as-shot" or a name from `scan::SIZES`.
+fn size_choice(name: &str) -> SizeChoice {
+    match name {
+        "auto" => SizeChoice::Auto,
+        "as-shot" => SizeChoice::AsShot,
+        name => scan::SIZES.iter().find(|s| s.name == name).map_or(SizeChoice::Auto, |s| SizeChoice::Fixed(*s)),
     }
 }
 
@@ -119,10 +126,14 @@ impl Prefs {
 struct Shot {
     name: String,
     /// The file as taken or picked.
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     pdf: bool,
+    /// The paper size its frame had in the camera; `None` (an import): the scan's own size.
+    size: Option<String>,
     /// What it became: one page for a photo, one per page for a PDF (`None`: not done yet).
     pages: Option<Vec<ScannedPage>>,
+    /// How it looks as taken: shown until `pages` are there (empty: not made yet).
+    preview: Vec<ScannedPage>,
     /// Pages the user deleted (indexes into `pages`); they stay out when the pages are redone.
     dropped: Vec<usize>,
     /// Pages (indexes into `pages`) whose text is still being recognized.
@@ -131,6 +142,8 @@ struct Shot {
     pre_ocr: Vec<Vec<u8>>,
     /// Handed to a worker this round.
     sent: bool,
+    /// Only its text is being read again (Retry OCR): the cleaning is no part of the progress.
+    read_only: bool,
     /// Stays the same for the shot's life (results find their shot by it, even after others
     /// were deleted).
     id: u64,
@@ -141,7 +154,30 @@ impl Shot {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let pdf = bytes.starts_with(b"%PDF") || name.to_ascii_lowercase().ends_with(".pdf");
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Shot { name: name.to_owned(), bytes, pdf, pages: None, dropped: Vec::new(), unread: Vec::new(), pre_ocr: Vec::new(), sent: false, id }
+        Shot {
+            name: name.to_owned(),
+            bytes: Arc::new(bytes),
+            pdf,
+            size: None,
+            pages: None,
+            preview: Vec::new(),
+            dropped: Vec::new(),
+            unread: Vec::new(),
+            pre_ocr: Vec::new(),
+            sent: false,
+            read_only: false,
+            id,
+        }
+    }
+
+    /// The pages to look at: the finished ones, or the photo as taken while it waits.
+    fn shown(&self) -> impl Iterator<Item = (usize, &ScannedPage)> {
+        self.pages.as_ref().unwrap_or(&self.preview).iter().enumerate().filter(|(i, _)| !self.dropped.contains(i))
+    }
+
+    /// Nothing left to do for it.
+    fn finished(&self) -> bool {
+        self.pages.is_some() && self.unread.is_empty()
     }
 
     /// The pages still in the scan.
@@ -150,8 +186,17 @@ impl Shot {
     }
 }
 
+/// One page at a time: a photo being cleaned takes some 100 MB of memory, and reading a page uses
+/// every core already. (A screen has one worker; a scan closed a moment ago may still have its own.)
+static CLEANING: Mutex<()> = Mutex::new(());
+static READING: Mutex<()> = Mutex::new(());
+
 /// What a worker thread reports. Results find their shot by its id.
 enum Msg {
+    /// How a shot looks as taken (nothing when it can't be shown).
+    Preview { shot: u64, pages: Vec<ScannedPage> },
+    /// A shot is being cleaned; `done` of its pages are ready.
+    Cleaning { shot: u64, done: usize },
     /// A shot was straightened and cleaned (no text yet): show it now. `ocr` lists the pages
     /// whose text will be recognized next.
     Cleaned { shot: u64, result: Result<(Vec<ScannedPage>, Vec<usize>), String> },
@@ -181,18 +226,44 @@ struct Done {
     msg: Msg,
 }
 
-/// A page whose text is being recognized right now: the scanner beam moves over it.
-struct Reading {
+/// Work for the scan's worker thread, done in this order.
+struct Job {
+    round: u64,
     shot: u64,
-    page: usize,
+    work: Work,
+}
+
+enum Work {
+    /// Clean a photo or PDF, then read its pages.
+    Scan { name: String, bytes: Arc<Vec<u8>>, pdf: bool, opts: ScanOptions, ocr: bool },
+    /// Only read these pages (index and PDF).
+    Read(Vec<(usize, Vec<u8>)>),
+}
+
+/// What the worker is doing right now: it paces the scanner beam.
+struct Step {
+    shot: u64,
     since: Instant,
-    /// The page's √(square inches): recognition time grows about with it.
-    size: f32,
+    what: Doing,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Doing {
+    /// So many of the shot's pages are clean already.
+    Cleaning(usize),
+    Reading(usize),
 }
 
 /// The beam's pace before this device was ever timed (seconds per √(square inch): a Letter page
 /// in about 10 s).
 const PACE_GUESS: f32 = 1.0;
+/// The same for cleaning one photo (seconds).
+const CLEAN_GUESS: f32 = 3.0;
+
+/// A page's √(square inches): recognition time grows about with it.
+fn page_measure(p: &ScannedPage) -> f32 {
+    ((p.width_pt * p.height_pt) as f32 / 5184.0).sqrt().max(1.0)
+}
 
 pub struct ScanScreen {
     /// The file name it will be saved as (name and extension).
@@ -214,12 +285,21 @@ pub struct ScanScreen {
     /// Results of every worker arrive here (workers get a clone of `tx`).
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
-    /// The settings round; workers of an older round stop at their next step.
+    /// The settings round; work of an older round stops at its next step.
     round: Arc<AtomicU64>,
+    /// The worker's to-do list (started with the first photo; it ends with this screen).
+    jobs: Option<mpsc::Sender<Job>>,
+    /// The same for the previews: (shot, name, file, is a PDF).
+    previews: Option<mpsc::Sender<(u64, String, Arc<Vec<u8>>, bool)>>,
     /// Shots handed to a worker whose cleaned pages haven't arrived yet.
     waiting: usize,
-    /// Pages being recognized now (one per worker).
-    reading: Vec<Reading>,
+    step: Option<Step>,
+    /// Where the scanner beam is, in pages from the top of the first: 1.5 is halfway down page 2.
+    /// `None`: nothing is being scanned.
+    bar: Option<f32>,
+    bar_moved: Instant,
+    /// Which page (shot, its page) each page of `view` is.
+    view_pages: Vec<(u64, usize)>,
     /// Whether the last poll found work going on (to say "done" once, when it ends).
     was_busy: bool,
     /// Asked for once, on the first frame (open the camera).
@@ -272,10 +352,15 @@ impl ScanScreen {
             tx,
             rx,
             round: Arc::new(AtomicU64::new(0)),
+            jobs: None,
+            previews: None,
             waiting: 0,
-            reading: Vec::new(),
+            step: None,
+            bar: None,
+            bar_moved: Instant::now(),
+            view_pages: Vec::new(),
             was_busy: false,
-            first_action: Some(FileAction::TakePhoto),
+            first_action: Some(FileAction::TakePhoto { pages: 0, size: String::new() }),
             saved: false,
             note: None,
             words: 0,
@@ -321,14 +406,14 @@ impl ScanScreen {
 
     /// Whether the contact card shows instead of the pages.
     fn card_showing(&self) -> bool {
-        self.vcf && self.view.is_some() && !self.working()
+        self.vcf && self.view.is_some() && !self.working() && self.bar.is_none()
     }
 
     /// Read the pages as a business card, on a worker thread.
     fn read_card(&mut self) {
         self.card_stale = false;
         self.card_gen += 1;
-        let pages: Vec<(ScannedPage, Option<Vec<u8>>)> =
+        let pages: Vec<(ScannedPage, Option<Arc<Vec<u8>>>)> =
             self.shots.iter().flat_map(|s| s.kept().map(move |(_, p)| (p.clone(), (!s.pdf).then(|| s.bytes.clone())))).collect();
         if pages.is_empty() {
             self.contact = None;
@@ -658,7 +743,8 @@ impl ScanScreen {
             return;
         }
         self.round.fetch_add(1, Ordering::SeqCst);
-        self.reading.clear();
+        self.step = None;
+        self.bar = None;
         self.words = 0;
         self.ocr_missing = false;
         self.note = None;
@@ -676,6 +762,7 @@ impl ScanScreen {
                 mine.push((i, p.pdf.clone()));
             }
             s.unread = mine.iter().map(|(i, _)| *i).collect();
+            s.read_only = true;
             todo.push((s.id, mine));
         }
         self.rebuild_view();
@@ -684,12 +771,67 @@ impl ScanScreen {
             return;
         }
         let round = self.round.load(Ordering::SeqCst);
-        let live = self.round.clone();
-        let tx = self.tx.clone();
-        if let Err(e) = std::thread::Builder::new().name("scan-ocr".into()).spawn(move || read_pages(&tx, round, &live, todo)) {
-            self.shots.iter_mut().for_each(|s| s.unread.clear());
-            self.note = Some(format!("Couldn't start reading: {e}"));
+        for (shot, pages) in todo {
+            if let Err(e) = self.hand_over(Job { round, shot, work: Work::Read(pages) }) {
+                self.shots.iter_mut().for_each(|s| s.unread.clear());
+                self.note = Some(format!("Couldn't start reading: {e}"));
+                return;
+            }
         }
+    }
+
+    /// Put a job on the worker's list (and start the worker with the first one).
+    fn hand_over(&mut self, job: Job) -> Result<(), String> {
+        let jobs = match &self.jobs {
+            Some(j) => j,
+            None => {
+                let (jobs, list) = mpsc::channel::<Job>();
+                let (tx, live) = (self.tx.clone(), self.round.clone());
+                std::thread::Builder::new()
+                    .name("scan".into())
+                    .spawn(move || {
+                        // Ends when the screen is gone.
+                        for job in list {
+                            if !do_job(&tx, &live, job) {
+                                return;
+                            }
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+                self.jobs.insert(jobs)
+            }
+        };
+        jobs.send(job).map_err(|_| "the scanner stopped".to_owned())
+    }
+
+    /// Have a photo's (or PDF's) preview made. Without one it just shows later.
+    fn ask_preview(&mut self, shot: u64, name: &str, bytes: Arc<Vec<u8>>, pdf: bool) {
+        if self.previews.is_none() {
+            let (previews, list) = mpsc::channel::<(u64, String, Arc<Vec<u8>>, bool)>();
+            let tx = self.tx.clone();
+            let started = std::thread::Builder::new().name("scan-preview".into()).spawn(move || {
+                for (shot, name, bytes, pdf) in list {
+                    let pages = scan::preview(&name, &bytes, pdf).unwrap_or_default();
+                    if tx.send(Done { round: 0, msg: Msg::Preview { shot, pages } }).is_err() {
+                        return;
+                    }
+                }
+            });
+            if started.is_ok() {
+                self.previews = Some(previews);
+            }
+        }
+        if let Some(p) = &self.previews {
+            let _ = p.send((shot, name.to_owned(), bytes, pdf));
+        }
+    }
+
+    /// Open the camera: its counter goes on after the pages there are (a photo still being
+    /// cleaned counts as one), its frame starts with the last camera page's size, or the scan's.
+    fn open_camera(&self) -> FileAction {
+        let pages = self.expected_pages();
+        let size = self.shots.iter().rev().find_map(|s| s.size.clone()).unwrap_or_else(|| self.prefs.size.clone());
+        FileAction::TakePhoto { pages, size }
     }
 
     fn opts(&self) -> ScanOptions {
@@ -698,13 +840,14 @@ impl ScanScreen {
 
     /// Process every shot that has no page yet (or all of them, after a setting changed).
     ///
-    /// The worker first cleans every shot of the round and sends each one as soon as it is ready
-    /// (the user sees the cleaned pages right away), then recognizes their text page by page.
+    /// The worker finishes one shot after the other (cleaned, then read), in page order, so the
+    /// scanner beam passes every page once.
     fn process(&mut self, all: bool) {
         if all {
             // A new settings round: older workers stop, their results are dropped.
             self.round.fetch_add(1, Ordering::SeqCst);
-            self.reading.clear();
+            self.step = None;
+            self.bar = None;
             self.waiting = 0;
             self.shots.iter_mut().for_each(|s| {
                 s.pages = None;
@@ -712,48 +855,34 @@ impl ScanScreen {
                 s.sent = false;
             });
         }
-        let todo: Vec<(u64, String, Vec<u8>, bool)> = self
+        let (opts, ocr) = (self.opts(), self.prefs.ocr);
+        let todo: Vec<(u64, Work, bool)> = self
             .shots
             .iter_mut()
             .filter(|s| s.pages.is_none() && !s.sent)
             .map(|s| {
                 s.sent = true;
-                (s.id, s.name.clone(), s.bytes.clone(), s.pdf)
+                s.read_only = false;
+                let size = s.size.as_deref().map_or(opts.size, size_choice);
+                let work = Work::Scan { name: s.name.clone(), bytes: s.bytes.clone(), pdf: s.pdf, opts: ScanOptions { size, ..opts }, ocr };
+                (s.id, work, s.preview.is_empty())
             })
             .collect();
         if todo.is_empty() {
             return;
         }
         let round = self.round.load(Ordering::SeqCst);
-        let live = self.round.clone();
-        let opts = self.opts();
-        let ocr = self.prefs.ocr;
-        let tx = self.tx.clone();
-        let count = todo.len();
-        self.waiting += count;
-        let started = std::thread::Builder::new().name("scan".into()).spawn(move || {
-            let stale = || live.load(Ordering::SeqCst) != round;
-            let send = |msg| tx.send(Done { round, msg }).is_ok();
-            // 1. Clean every shot; each shows as soon as it's done.
-            let mut cleaned: Vec<(u64, Vec<(usize, Vec<u8>)>)> = Vec::new();
-            for (shot, name, bytes, pdf) in todo {
-                if stale() {
-                    return;
-                }
-                let result = clean_one(&name, &bytes, pdf, &opts, ocr);
-                if let Ok((pages, read)) = &result {
-                    cleaned.push((shot, read.iter().map(|&i| (i, pages[i].pdf.clone())).collect()));
-                }
-                if !send(Msg::Cleaned { shot, result }) {
-                    return;
-                }
+        for (shot, work, preview) in todo {
+            if let (true, Work::Scan { name, bytes, pdf, .. }) = (preview, &work) {
+                self.ask_preview(shot, name, bytes.clone(), *pdf);
             }
-            // 2. Recognize the text, page by page.
-            read_pages(&tx, round, &live, cleaned);
-        });
-        if let Err(e) = started {
-            self.waiting -= count;
-            self.note = Some(format!("Couldn't start scanning: {e}"));
+            match self.hand_over(Job { round, shot, work }) {
+                Ok(()) => self.waiting += 1,
+                Err(e) => self.note = Some(format!("Couldn't start scanning: {e}")),
+            }
+        }
+        if all {
+            self.rebuild_view(); // the photos as taken, until the beam has passed them
         }
     }
 
@@ -764,13 +893,21 @@ impl ScanScreen {
 
     fn poll(&mut self, ctx: &egui::Context) {
         let round = self.round.load(Ordering::SeqCst);
-        let mut changed = false;
+        let (mut changed, mut redraw) = (false, false);
         while let Ok(d) = self.rx.try_recv() {
-            // A card reading is matched by its own count (it doesn't stop with a round).
-            if d.round != round && !matches!(d.msg, Msg::Card { .. }) {
+            // A card reading is matched by its own count (it doesn't stop with a round); a
+            // preview is good whatever the settings.
+            if d.round != round && !matches!(d.msg, Msg::Card { .. } | Msg::Preview { .. }) {
                 continue;
             }
             match d.msg {
+                Msg::Preview { shot, pages } => {
+                    if let Some(s) = self.shots.iter_mut().find(|s| s.id == shot) {
+                        s.preview = pages;
+                        redraw |= s.pages.is_none();
+                    }
+                }
+                Msg::Cleaning { shot, done } => self.step = Some(Step { shot, since: Instant::now(), what: Doing::Cleaning(done) }),
                 Msg::Card { reading, result } => {
                     if reading != self.card_gen {
                         continue;
@@ -797,7 +934,11 @@ impl ScanScreen {
                 }
                 Msg::Cleaned { shot, result } => {
                     self.waiting = self.waiting.saturating_sub(1);
+                    let took = self.step.take().filter(|st| st.shot == shot).map(|st| st.since.elapsed().as_secs_f32());
                     let Some(si) = self.shots.iter().position(|s| s.id == shot) else { continue };
+                    if let (Some(secs), false, true) = (took, self.shots[si].pdf, result.is_ok()) {
+                        self.set_prefs(|p| p.clean_pace = learned(p.clean_pace, secs));
+                    }
                     match result {
                         Ok((pages, read)) => {
                             let s = &mut self.shots[si];
@@ -817,19 +958,13 @@ impl ScanScreen {
                     }
                     changed = true;
                 }
-                Msg::Reading { shot, page } => {
-                    self.reading.retain(|r| r.shot != shot);
-                    let pages = self.shots.iter().find(|s| s.id == shot).and_then(|s| s.pages.as_ref());
-                    let size = pages.and_then(|p| p.get(page)).map_or(9.7, |p| ((p.width_pt * p.height_pt) as f32 / 5184.0).sqrt().max(1.0));
-                    self.reading.push(Reading { shot, page, since: Instant::now(), size });
-                }
+                Msg::Reading { shot, page } => self.step = Some(Step { shot, since: Instant::now(), what: Doing::Reading(page) }),
                 Msg::Read { shot, page, result } => {
-                    if let Some(r) = self.reading.iter().position(|r| r.shot == shot && r.page == page) {
-                        let r = self.reading.remove(r);
-                        let rate = r.since.elapsed().as_secs_f32() / r.size;
-                        let old = self.prefs.ocr_pace;
-                        // Remembered for next time; recent pages count most.
-                        self.set_prefs(|p| p.ocr_pace = if old > 0.0 { old * 0.6 + rate * 0.4 } else { rate });
+                    if let Some(st) = self.step.take().filter(|st| st.shot == shot && st.what == Doing::Reading(page)) {
+                        let measure = self.shots.iter().find(|s| s.id == shot).and_then(|s| s.pages.as_ref()?.get(page)).map(page_measure);
+                        if let Some(m) = measure {
+                            self.set_prefs(|p| p.ocr_pace = learned(p.ocr_pace, st.since.elapsed().as_secs_f32() / m));
+                        }
                     }
                     let Some(s) = self.shots.iter_mut().find(|s| s.id == shot) else { continue };
                     s.unread.retain(|&p| p != page);
@@ -846,20 +981,18 @@ impl ScanScreen {
                 }
                 Msg::NoModels => {
                     self.ocr_missing = true;
-                    self.reading.clear();
+                    self.step = None;
                     self.shots.iter_mut().for_each(|s| s.unread.clear());
                 }
             }
         }
         let working = self.working();
-        if working {
-            // The beam moves smoothly; results are picked up as they come.
-            ctx.request_repaint_after(std::time::Duration::from_millis(if self.reading.is_empty() { 200 } else { 33 }));
+        if changed || redraw {
+            self.rebuild_view();
         }
         if changed {
             self.saved = false;
             self.card_stale = true;
-            self.rebuild_view();
             self.auto_format();
         }
         if self.vcf && self.card_stale && !self.working() && !self.card_reading {
@@ -882,29 +1015,78 @@ impl ScanScreen {
             self.note.get_or_insert(text);
         }
         self.was_busy = working;
-        self.update_beams();
+        self.move_bar();
+        if working || self.bar.is_some() {
+            // The beam moves smoothly; results are picked up as they come.
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
     }
 
-    /// Tell the viewer where the scanner beam is on each page being read. The beam reaches the
-    /// bottom only when the page's text really is in: it moves at the pace earlier pages took,
-    /// slows near the end if this page takes longer, and the page is redrawn with its text the
-    /// moment recognition finishes.
-    fn update_beams(&mut self) {
-        let Some(v) = self.view.as_mut() else { return };
-        let pace = if self.prefs.ocr_pace > 0.0 { self.prefs.ocr_pace } else { PACE_GUESS };
-        let mut beams = Vec::new();
-        for r in &self.reading {
-            let mut at = 0;
-            for s in &self.shots {
-                for (pi, _) in s.kept() {
-                    if s.id == r.shot && pi == r.page {
-                        beams.push((at, beam_fraction(r.since.elapsed().as_secs_f32(), (pace * r.size).max(0.5))));
-                    }
-                    at += 1;
-                }
-            }
+    /// The pages this scan will have, as far as known (a photo on its way counts as one).
+    fn expected_pages(&self) -> usize {
+        self.shots.iter().map(|s| if s.pages.is_some() { s.kept().count() } else { s.shown().count().max(1) }).sum()
+    }
+
+    /// How much of a shot's work is done, 0…1: measured by the time each step takes on this
+    /// device (the step going on now counts for the time it has run, never as finished).
+    fn done_of(&self, s: &Shot) -> f32 {
+        let or = |pace: f32, guess: f32| if pace > 0.0 { pace } else { guess };
+        let clean = if s.read_only { 0.0 } else { or(self.prefs.clean_pace, CLEAN_GUESS) };
+        let read = |m: f32| (or(self.prefs.ocr_pace, PACE_GUESS) * m).max(0.5);
+        let step = self.step.as_ref().filter(|st| st.shot == s.id);
+        let ran = |expect: f32| step.map_or(0.0, |st| expect * beam_fraction(st.since.elapsed().as_secs_f32(), expect));
+        let Some(pages) = &s.pages else {
+            // Not clean yet: every page will be cleaned, then read.
+            let n = s.preview.len().max(1) as f32;
+            let reading = if self.prefs.ocr && !self.ocr_missing { read(9.7) } else { 0.0 };
+            let done = match step.map(|st| st.what) {
+                Some(Doing::Cleaning(k)) => (k as f32 * clean + ran(clean)).min(n * clean),
+                _ => 0.0,
+            };
+            return done / (n * (clean + reading));
+        };
+        // Clean: what is left is the reading.
+        let cost = |i: usize| pages.get(i).map_or(0.0, |p| read(page_measure(p)));
+        let ocr = self.prefs.ocr && !self.ocr_missing;
+        let all: f32 = pages.iter().enumerate().map(|(i, p)| clean + if ocr && p.size_name != scan::ORIGINAL { cost(i) } else { 0.0 }).sum();
+        let mut left: f32 = s.unread.iter().map(|&i| cost(i)).sum();
+        if let Some(Doing::Reading(i)) = step.map(|st| st.what) {
+            left -= ran(cost(i));
         }
-        v.set_beams(beams);
+        if left <= 0.0 { 1.0 } else { (1.0 - left / all.max(left)).max(0.0) }
+    }
+
+    /// Where the scanner beam should be, in pages from the top of the first page.
+    fn bar_target(&self) -> f32 {
+        let mut before = 0;
+        for s in &self.shots {
+            let n = s.shown().count();
+            if !s.finished() {
+                return before as f32 + n as f32 * self.done_of(s);
+            }
+            before += n;
+        }
+        before as f32
+    }
+
+    /// Move the scanner beam: one sweep from the top of the first page to be scanned to the
+    /// bottom of the last. It reaches the end of a page only when that page really is finished.
+    fn move_bar(&mut self) {
+        let dt = self.bar_moved.elapsed().as_secs_f32().min(0.1);
+        self.bar_moved = Instant::now();
+        let (working, target) = (self.working(), self.bar_target());
+        let Some(v) = self.view.as_mut() else {
+            if !working {
+                self.bar = None;
+            }
+            return;
+        };
+        if working && self.bar.is_none() {
+            v.follow_beam();
+        }
+        self.bar = next_bar(self.bar, target, working, dt);
+        let last = self.view_pages.len().saturating_sub(1);
+        v.set_beams(self.bar.map(|b| ((b as usize).min(last), (b - (b as usize).min(last) as f32).min(1.0))).into_iter().collect());
     }
 
     fn pages(&self) -> Vec<ScannedPage> {
@@ -939,15 +1121,16 @@ impl ScanScreen {
         scan::pages_to_pdf(&self.pages()).map_err(|e| e.to_string())
     }
 
+    /// Show the pages as they are now: finished ones, and photos as taken for the others.
     fn rebuild_view(&mut self) {
-        let keep = self.view.as_ref().map(|v| v.scroll_offset());
-        self.view = match self.pdf_bytes() {
-            Ok(bytes) => PdfScreen::open(&self.name, &bytes).ok(),
-            Err(_) => None,
-        };
-        if let (Some(v), Some(off)) = (self.view.as_mut(), keep) {
-            v.set_scroll_offset(off);
+        let (ids, pages): (Vec<_>, Vec<_>) = self.shots.iter().flat_map(|s| s.shown().map(move |(i, p)| ((s.id, i), p.clone()))).unzip();
+        let old = self.view.take();
+        self.view = scan::pages_to_pdf(&pages).ok().and_then(|bytes| PdfScreen::open(&self.name, &bytes).ok());
+        if let (Some(v), Some(old)) = (self.view.as_mut(), old) {
+            let from: Vec<Option<usize>> = ids.iter().map(|id| self.view_pages.iter().position(|o| o == id)).collect();
+            v.go_on_from(old, &from);
         }
+        self.view_pages = ids;
     }
 
     fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs)) {
@@ -981,7 +1164,7 @@ impl ScanScreen {
                 ui.add_space(16.0);
                 let big = |t: &str| egui::Button::new(egui::RichText::new(t).size(17.0).color(crate::theme::ON_ACCENT)).fill(cx.accent).min_size(egui::vec2(width * 0.8, 48.0)).corner_radius(24);
                 if ui.add(big("Take a photo")).clicked() {
-                    act = Some(FileAction::TakePhoto);
+                    act = Some(self.open_camera());
                 }
                 ui.add_space(8.0);
                 if ui.add(egui::Button::new(egui::RichText::new("Import pictures or PDFs").size(16.0)).min_size(egui::vec2(width * 0.8, 44.0)).corner_radius(22)).clicked() {
@@ -993,22 +1176,20 @@ impl ScanScreen {
     }
 
     fn progress_card(&self, ctx: &egui::Context, bottom: f32) {
-        if self.waiting == 0 {
+        if !self.working() {
             return;
         }
         let screen = ctx.content_rect();
         let width = (screen.width() - 32.0).min(420.0);
         let pos = egui::pos2(screen.center().x - width / 2.0, screen.bottom() - bottom - 70.0);
-        let done = self.shots.iter().filter(|s| s.pages.is_some()).count();
-        let total = self.shots.len().max(1);
-        let item = if self.shots.iter().any(|s| s.pdf) { "file" } else { "page" };
+        let total = self.expected_pages().max(1);
+        let page = (self.bar.unwrap_or(0.0) as usize + 1).min(total);
         egui::Area::new(egui::Id::unique("scan-progress")).order(egui::Order::Foreground).fixed_pos(pos).interactable(false).show(ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(30, 33, 36, 240)).corner_radius(14).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.set_width(width - 28.0);
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().color(egui::Color32::WHITE));
-                    // Only the cleaning shows here; reading the text is the beam over the page.
-                    ui.label(egui::RichText::new(format!("Cleaning {item} {} of {total}…", (done + 1).min(total))).color(egui::Color32::WHITE));
+                    ui.label(egui::RichText::new(format!("Scanning page {page} of {total}…")).color(egui::Color32::WHITE));
                 });
             });
         });
@@ -1017,10 +1198,10 @@ impl ScanScreen {
 
 /// Clean one photo or imported PDF (straighten, clean, solid background). Returns the pages and,
 /// when `ocr` is on, which of them should then have their text recognized (pages kept as they
-/// were already have text).
-fn clean_one(name: &str, bytes: &[u8], pdf: bool, opts: &ScanOptions, ocr: bool) -> Result<(Vec<ScannedPage>, Vec<usize>), String> {
+/// were already have text). `done` hears how many pages of a PDF are ready.
+fn clean_one(name: &str, bytes: &[u8], pdf: bool, opts: &ScanOptions, ocr: bool, mut done: impl FnMut(usize)) -> Result<(Vec<ScannedPage>, Vec<usize>), String> {
     let pages = if pdf {
-        scan::scan_pdf(name, bytes, opts, |_, _| {})
+        scan::scan_pdf(name, bytes, opts, |n, _| done(n))
     } else {
         scan::scan_photo(name, bytes, opts).map(|p| vec![p])
     }
@@ -1029,28 +1210,52 @@ fn clean_one(name: &str, bytes: &[u8], pdf: bool, opts: &ScanOptions, ocr: bool)
     Ok((pages, read))
 }
 
-/// Recognize the text of `pages` (per shot: page index and its PDF), one page at a time,
-/// reporting to the screen. Stops when the settings round moved on.
-fn read_pages(tx: &mpsc::Sender<Done>, round: u64, live: &AtomicU64, pages: Vec<(u64, Vec<(usize, Vec<u8>)>)>) {
+/// Do one job of the worker's list, reporting to the screen. Work of an older settings round is
+/// dropped. `false`: the screen is gone.
+fn do_job(tx: &mpsc::Sender<Done>, live: &AtomicU64, job: Job) -> bool {
+    let Job { round, shot, work } = job;
+    let stale = || live.load(Ordering::SeqCst) != round;
     let send = |msg| tx.send(Done { round, msg }).is_ok();
-    if !pages.iter().any(|(_, p)| !p.is_empty()) {
-        return;
+    let pages = match work {
+        Work::Read(pages) => pages,
+        Work::Scan { name, bytes, pdf, opts, ocr } => {
+            let _turn = CLEANING.lock().unwrap_or_else(PoisonError::into_inner);
+            if stale() {
+                return true;
+            }
+            if !send(Msg::Cleaning { shot, done: 0 }) {
+                return false;
+            }
+            let result = clean_one(&name, &bytes, pdf, &opts, ocr, |done| {
+                send(Msg::Cleaning { shot, done });
+            });
+            let read = result.as_ref().map_or_else(|_| Vec::new(), |(pages, read)| read.iter().map(|&i| (i, pages[i].pdf.clone())).collect());
+            if !send(Msg::Cleaned { shot, result }) {
+                return false;
+            }
+            read
+        }
+    };
+    if pages.is_empty() || stale() {
+        return true;
     }
     if crate::ocr_models::ensure().is_err() {
-        send(Msg::NoModels);
-        return;
+        return send(Msg::NoModels);
     }
-    for (shot, pages) in pages {
-        for (page, pdf) in pages {
-            if live.load(Ordering::SeqCst) != round || !send(Msg::Reading { shot, page }) {
-                return;
-            }
-            let result = recognize(pdf);
-            if !send(Msg::Read { shot, page, result }) {
-                return;
-            }
+    for (page, pdf) in pages {
+        let _turn = READING.lock().unwrap_or_else(PoisonError::into_inner);
+        if stale() {
+            return true;
+        }
+        if !send(Msg::Reading { shot, page }) {
+            return false;
+        }
+        let result = recognize(pdf);
+        if !send(Msg::Read { shot, page, result }) {
+            return false;
         }
     }
+    true
 }
 
 /// Read every page as one business card (a two-sided card is one contact): the text sorted
@@ -1068,7 +1273,7 @@ fn card_code(f: &slate_barcode::Found) -> bool {
         )
 }
 
-fn read_contact(pages: Vec<(ScannedPage, Option<Vec<u8>>)>) -> Result<CardRead, String> {
+fn read_contact(pages: Vec<(ScannedPage, Option<Arc<Vec<u8>>>)>) -> Result<CardRead, String> {
     let mut all: Option<Contact> = None;
     let mut pictures = Vec::new();
     let mut barcodes = 0;
@@ -1171,6 +1376,26 @@ fn beam_fraction(secs: f32, expect: f32) -> f32 {
     }
 }
 
+/// A pace remembered for the next pages: recent ones count most.
+fn learned(old: f32, now: f32) -> f32 {
+    if old > 0.0 { old * 0.6 + now * 0.4 } else { now }
+}
+
+/// The scanner beam's next place. It glides down to `target` and never goes back up (an estimate
+/// may turn out too fast). When the work is done it runs to the end, then it is gone.
+fn next_bar(bar: Option<f32>, target: f32, working: bool, dt: f32) -> Option<f32> {
+    // A sweep starts at the top of the first page that isn't finished.
+    let Some(b) = bar else { return working.then(|| target.floor()) };
+    if !working && target - b < 0.01 {
+        return None;
+    }
+    // More than a page back: the pages before it are gone or new work began there.
+    if b - target > 1.0 {
+        return Some(target);
+    }
+    Some(b + (target - b).max(0.0) * (1.0 - (-6.0 * dt).exp()))
+}
+
 /// "Scan_2026-12-19" (local date not known without a time zone library: UTC; the name field and
 /// the save screen let the user change it). A file of that name already in the folder gets a
 /// number from Android's save screen, never overwritten.
@@ -1201,7 +1426,8 @@ impl DocScreen for ScanScreen {
         Tool::Scan
     }
     fn dirty(&self) -> bool {
-        !self.saved && self.shots.iter().any(|s| s.kept().next().is_some())
+        // (Photos still waiting for their turn count: closing would lose them.)
+        !self.saved && self.shots.iter().any(|s| s.pages.is_none() || s.kept().next().is_some())
     }
     fn editing(&self) -> bool {
         self.editing
@@ -1277,12 +1503,13 @@ impl DocScreen for ScanScreen {
 
     fn edit_bar(&mut self, ui: &mut egui::Ui, cx: &ScreenCtx) -> Option<FileAction> {
         let accent = cx.accent;
-        let mut action = self.first_action.take();
+        // A camera asked for before the preferences were loaded gets the right frame here.
+        let mut action = self.first_action.take().map(|a| if matches!(a, FileAction::TakePhoto { .. }) { self.open_camera() } else { a });
         let out = egui::ScrollArea::horizontal().id_salt("scan_tools").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if chrome::tool(ui, "screenshot", "Camera", false, accent).clicked() {
-                    action = Some(FileAction::TakePhoto);
+                    action = Some(self.open_camera());
                 }
                 if chrome::tool(ui, "picture", "Import", false, accent).on_hover_text("Saved pictures or PDFs").clicked() {
                     action = Some(FileAction::PickScanFiles);
@@ -1393,7 +1620,13 @@ impl DocScreen for ScanScreen {
                     self.set_prefs(|p| p.look = l);
                 }
                 if let Some(s) = pick_size {
+                    // For every page, whatever frame it was photographed with.
+                    let framed = self.shots.iter_mut().filter_map(|s| s.size.take()).count() > 0;
+                    let same = self.prefs.size == s;
                     self.set_prefs(|p| p.size = s);
+                    if framed && same {
+                        self.retry_scan();
+                    }
                 }
                 if let Some(c) = pick_bg {
                     self.set_prefs(|p| p.background = c);
@@ -1405,6 +1638,8 @@ impl DocScreen for ScanScreen {
     }
 
     fn picked_image(&mut self, path: &str) {
+        // A camera page brings its paper size on a second line.
+        let (path, size) = path.split_once('\n').map_or((path, None), |(p, s)| (p, Some(s.to_owned())));
         let read = std::fs::read(path);
         // A camera shot (files/scan/photo-…) is the app's own temporary copy: the bytes are kept
         // in memory from here on, so the file goes (it would pile up otherwise). An import comes
@@ -1419,7 +1654,9 @@ impl DocScreen for ScanScreen {
         match read {
             Ok(bytes) => {
                 let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "photo.jpg".into());
-                self.shots.push(Shot::new(&name, bytes));
+                let mut shot = Shot::new(&name, bytes);
+                shot.size = size;
+                self.shots.push(shot);
                 self.saved = false;
                 self.process(false);
             }
@@ -1526,6 +1763,142 @@ mod tests {
         }
     }
 
+    /// A scan of photos as they came from the camera, with their previews, and nothing started.
+    fn waiting_scan(n: usize) -> ScanScreen {
+        let mut s = ScanScreen::new();
+        for _ in 0..n {
+            let mut shot = Shot::new("a.jpg", vec![0xFF, 0xD8]);
+            shot.preview = vec![page(0)];
+            shot.sent = true;
+            s.shots.push(shot);
+        }
+        s.waiting = n;
+        s
+    }
+
+    #[test]
+    fn one_beam_goes_from_the_first_page_to_the_last() {
+        let mut s = waiting_scan(3);
+        assert_eq!((s.bar_target(), s.expected_pages()), (0.0, 3));
+        let ago = |secs| Instant::now() - std::time::Duration::from_secs_f32(secs);
+        let mut last = 0.0;
+        for i in 0..3 {
+            let id = s.shots[i].id;
+            s.step = Some(Step { shot: id, since: ago(CLEAN_GUESS), what: Doing::Cleaning(0) });
+            let cleaning = s.bar_target();
+            s.shots[i].pages = Some(vec![page(1)]);
+            s.shots[i].unread = vec![0];
+            s.step = Some(Step { shot: id, since: ago(4.0), what: Doing::Reading(0) });
+            let reading = s.bar_target();
+            // However long it takes, the beam stays on the page until its text is in.
+            s.step = Some(Step { shot: id, since: ago(900.0), what: Doing::Reading(0) });
+            let late = s.bar_target();
+            s.shots[i].unread.clear();
+            s.step = None;
+            let done = s.bar_target();
+            assert!(last < cleaning && cleaning < reading && reading < late && late < done, "{i}: {last} {cleaning} {reading} {late} {done}");
+            assert_eq!(done, (i + 1) as f32);
+            last = done;
+        }
+    }
+
+    #[test]
+    fn the_beam_starts_at_new_pages_and_never_goes_back_up() {
+        // Two pages finished earlier: a sweep over a third one starts at its top.
+        let mut b = next_bar(None, 2.3, true, 0.03);
+        assert_eq!(b, Some(2.0));
+        let mut last = 2.0;
+        for target in [2.3, 2.6, 2.5, 2.5, 2.9] {
+            b = next_bar(b, target, true, 0.03);
+            assert!(b.unwrap() >= last);
+            last = b.unwrap();
+        }
+        // Work done: it runs to the bottom of the last page within a second or two, then it's gone.
+        let mut frames = 0;
+        while let Some(at) = b {
+            assert!(at <= 3.0);
+            last = at;
+            b = next_bar(b, 3.0, false, 0.033);
+            frames += 1;
+            assert!(frames < 60);
+        }
+        assert!(last > 2.98, "{last}");
+        assert_eq!(next_bar(None, 3.0, false, 0.03), None);
+    }
+
+    #[test]
+    fn reading_again_starts_at_the_top() {
+        let mut s = waiting_scan(2);
+        for shot in &mut s.shots {
+            shot.pages = Some(vec![page(1)]);
+            shot.unread = vec![0];
+            shot.read_only = true;
+        }
+        assert_eq!(s.bar_target(), 0.0);
+        s.shots[0].unread.clear();
+        assert_eq!(s.bar_target(), 1.0);
+    }
+
+    /// Photos handed over one by one are finished in page order, one after the other.
+    #[test]
+    fn photos_are_done_in_page_order() {
+        let mut s = ScanScreen::new();
+        s.prefs.ocr = false;
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            s.shots.push(Shot::new(name, b"not a picture".to_vec()));
+            s.process(false);
+        }
+        let ids: Vec<u64> = s.shots.iter().map(|s| s.id).collect();
+        let mut cleaned = Vec::new();
+        while cleaned.len() < 3 {
+            if let Msg::Cleaned { shot, .. } = s.rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().msg {
+                cleaned.push(shot);
+            }
+        }
+        assert_eq!(cleaned, ids);
+    }
+
+    /// The camera screen (Java) sends size names back: they must be the ones known here.
+    #[test]
+    fn the_camera_knows_the_paper_sizes() {
+        let java = include_str!("../android/app/src/main/java/org/documentslate/app/ScanCameraActivity.java");
+        let list = java.split_once("Paper[] SIZES = {").unwrap().1.split_once("};").unwrap().0;
+        let names: Vec<&str> = list.split("new Paper(\"").skip(1).map(|p| p.split('"').next().unwrap()).collect();
+        assert_eq!(names.len(), scan::SIZES.len() + 2);
+        for n in &names {
+            assert!(matches!(*n, "auto" | "as-shot") || matches!(size_choice(n), SizeChoice::Fixed(s) if s.name == *n), "{n}");
+        }
+        // And their measurements match (mm there, points here; cards and envelopes lie on their side).
+        for line in list.lines().filter(|l| l.contains("new Paper(")) {
+            let nums: Vec<f64> = line.trim().trim_end_matches("),").rsplit(", ").take(2).map(|n| n.trim_end_matches('f').parse().unwrap()).collect();
+            let Some(s) = scan::SIZES.iter().find(|s| line.contains(&format!("(\"{}\"", s.name))) else { continue };
+            let (short, long) = (nums[0].min(nums[1]) / 25.4 * 72.0, nums[0].max(nums[1]) / 25.4 * 72.0);
+            assert!((short - s.width).abs() < 0.5 && (long - s.height).abs() < 0.5, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_camera_page_keeps_its_frame_until_a_size_is_picked() {
+        let dir = std::env::temp_dir().join(format!("ds-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("page.jpg");
+        std::fs::write(&photo, b"not a picture").unwrap();
+        let mut s = ScanScreen::new();
+        let at = |s: &ScanScreen| match s.open_camera() {
+            FileAction::TakePhoto { pages, size } => (pages, size),
+            _ => unreachable!(),
+        };
+        assert_eq!(at(&s), (0, "auto".into()));
+        s.picked_image(&format!("{}\nA4", photo.display()));
+        s.picked_image(&photo.display().to_string());
+        assert_eq!(s.shots.iter().map(|s| s.size.as_deref()).collect::<Vec<_>>(), [Some("A4"), None]);
+        // Two photos on their way: the camera goes on with page 3, in the same frame.
+        assert_eq!(at(&s), (2, "A4".into()));
+        s.shots[1].pages = Some(vec![page(1), page(2), page(3)]);
+        s.shots[1].dropped = vec![1];
+        assert_eq!(at(&s).0, 3);
+    }
+
     #[test]
     fn prefs_map_to_options() {
         let p = Prefs { look: "Gray".into(), background: [1, 2, 3], size: "A4".into(), ..Prefs::default() };
@@ -1544,7 +1917,7 @@ mod tests {
     fn business_card_photo_to_contact() {
         let path = std::env::var("DS_CARD_PHOTO").expect("DS_CARD_PHOTO");
         let bytes = std::fs::read(&path).unwrap();
-        let (mut pages, read) = clean_one("card.jpg", &bytes, false, &Prefs::default().options(), true).unwrap();
+        let (mut pages, read) = clean_one("card.jpg", &bytes, false, &Prefs::default().options(), true, |_| {}).unwrap();
         println!("page: {} ({:.0} x {:.0} pt), edges found: {}", pages[0].size_name, pages[0].width_pt, pages[0].height_pt, pages[0].edges_found);
         crate::ocr_models::ensure().unwrap();
         for i in read {
@@ -1557,7 +1930,7 @@ mod tests {
         for l in scan_card::read_card(&pages[0]).unwrap().lines {
             println!("  line {:>5.1}pt  {}", l.size, l.text);
         }
-        let r = read_contact(pages.into_iter().map(|p| (p, Some(bytes.clone()))).collect()).unwrap();
+        let r = read_contact(pages.into_iter().map(|p| (p, Some(Arc::new(bytes.clone())))).collect()).unwrap();
         println!("barcodes: {}", r.barcodes);
         let mut shown = r.contact.clone();
         shown.photo = None;

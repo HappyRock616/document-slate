@@ -99,6 +99,9 @@ const SMALL_DPI: f64 = 400.0;
 const SMALL_PAGE: f64 = 6.0 * 72.0;
 /// The most pixels a photo is read with (a 12 MP phone photo is well under this).
 const MAX_PIXELS: f64 = 24_000_000.0;
+/// The pixels of a photo's preview, and the longest PDF that gets one.
+const PREVIEW_PIXELS: f64 = 1_300_000.0;
+const PREVIEW_PAGES: usize = 60;
 /// JPEG quality of the pages.
 const QUALITY: u8 = 82;
 
@@ -115,6 +118,9 @@ pub enum SizeChoice {
 
 /// `ScannedPage::size_name` of an imported PDF page that had text and was kept unchanged.
 pub const ORIGINAL: &str = "Original";
+
+/// `ScannedPage::size_name` of a page of [`preview`]: only to look at, never saved.
+pub const PREVIEW: &str = "Preview";
 
 /// Scanner settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,11 +182,35 @@ pub fn snap_size(w: f64, h: f64) -> Option<(&'static str, f64, f64)> {
 /// The photo upright (the camera's EXIF rotation applied), as premultiplied RGBA, with its
 /// size. Also for tools that want to see what the scanner sees.
 pub fn upright_photo(name: &str, photo: &[u8]) -> Result<(Vec<u8>, u32, u32), PdfError> {
-    let (_, rgba, w, h) = upright(name, photo)?;
+    let (_, rgba, w, h) = upright(name, photo, MAX_PIXELS)?;
     Ok((rgba, w, h))
 }
 
-fn upright(name: &str, photo: &[u8]) -> Result<(pdfcraft_engine::Session, Vec<u8>, u32, u32), PdfError> {
+/// The photo or PDF as it came, to show while it waits for its turn: a photo becomes one small
+/// page, upright and as wide as a Letter page; a PDF gives its own pages (none for a very long one).
+pub fn preview(name: &str, bytes: &[u8], pdf: bool) -> Result<Vec<ScannedPage>, PdfError> {
+    let page = |pdf, width_pt, height_pt| ScannedPage { pdf, size_name: PREVIEW, width_pt, height_pt, edges_found: true };
+    if pdf {
+        let doc = crate::PdfDoc::open_named(name, bytes.to_vec(), None)?;
+        let sizes = doc.pages();
+        if sizes.len() > PREVIEW_PAGES {
+            return Err(PdfError::Other("too long to preview".into()));
+        }
+        return sizes.iter().enumerate().map(|(i, p)| Ok(page(doc.extract_pages(&[i])?, f64::from(p.width), f64::from(p.height)))).collect();
+    }
+    let (session, rgba, w, h) = upright(name, bytes, PREVIEW_PIXELS)?;
+    let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+    let img = Image::from_u8(w, h, ChannelLayout::Rgb, rgb).map_err(|e| PdfError::Other(format!("couldn't encode the photo: {e}")))?;
+    let encoded = craft_image_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: QUALITY, ..Default::default() })
+        .map_err(|e| PdfError::Other(format!("couldn't encode the photo: {e}")))?;
+    let dpi = f64::from(w) / 8.5;
+    let pdf = session
+        .create_from_images_with_resolution(&[("preview.jpg".to_owned(), encoded)], ImageResolution::Dpi(dpi))
+        .map_err(|e| PdfError::Other(format!("couldn't show the photo: {e}")))?;
+    Ok(vec![page(Arc::unwrap_or_clone(pdf), 612.0, f64::from(h) / dpi * 72.0)])
+}
+
+fn upright(name: &str, photo: &[u8], most: f64) -> Result<(pdfcraft_engine::Session, Vec<u8>, u32, u32), PdfError> {
     let mut session = pdfcraft_engine::Session::new();
     session.set_javascript(false);
     // One point per pixel, upright (EXIF rotation applied by the engine).
@@ -191,7 +221,7 @@ fn upright(name: &str, photo: &[u8]) -> Result<(pdfcraft_engine::Session, Vec<u8
     let first = session.get(id).and_then(|d| d.info.pages.first().cloned()).ok_or_else(|| PdfError::Other("couldn't read the photo".into()))?;
     let mut r = PageRenderer::new(page, RenderConfig::default());
     let area = f64::from(first.width.max(1.0)) * f64::from(first.height.max(1.0));
-    let scale = (MAX_PIXELS / area).sqrt().min(1.0) as f32;
+    let scale = (most / area).sqrt().min(1.0) as f32;
     let shot = r.render(RenderRequest { page: 0, scale, ..Default::default() });
     if let Some(e) = shot.error {
         return Err(PdfError::Other(format!("couldn't read the photo: {e}")));
@@ -211,7 +241,7 @@ pub fn find_sheet(rgba: &[u8], w: u32, h: u32) -> Option<([[f64; 2]; 4], Option<
 
 /// Process one photo (JPEG or PNG bytes) into a clean one-page PDF.
 pub fn scan_photo(name: &str, photo: &[u8], opts: &ScanOptions) -> Result<ScannedPage, PdfError> {
-    let (session, rgba, w, h) = upright(name, photo)?;
+    let (session, rgba, w, h) = upright(name, photo, MAX_PIXELS)?;
 
     // Find and straighten the sheet.
     let found = find_sheet(&rgba, w, h);
@@ -502,6 +532,20 @@ mod tests {
         }
         let img = Image::from_u8(w, h, ChannelLayout::Rgb, rgb).unwrap();
         craft_image_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 90, ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn a_photo_shows_as_it_is_until_it_is_cleaned() {
+        let photo = synthetic_photo();
+        let p = preview("photo.png", &photo, false).unwrap();
+        let (_, w, h) = upright_photo("photo.png", &photo).unwrap();
+        assert_eq!((p.len(), p[0].size_name, p[0].width_pt), (1, PREVIEW, 612.0));
+        assert!((p[0].height_pt / p[0].width_pt - f64::from(h) / f64::from(w)).abs() < 0.01);
+        let shown = crate::PdfDoc::open_bytes(p[0].pdf.clone(), None).unwrap().pages();
+        assert!((f64::from(shown[0].width) - 612.0).abs() < 1.5, "{}", shown[0].width);
+        // A PDF shows its own pages.
+        let two = pages_to_pdf(&[p[0].clone(), p[0].clone()]).unwrap();
+        assert_eq!(preview("two.pdf", &two, true).unwrap().len(), 2);
     }
 
     #[test]

@@ -24,7 +24,7 @@ What makes it different:
 | Page Slate | PDF: select text, comments, forms, fill and sign, printing |
 | Scan Slate | Pages and cards to searchable PDF, Word, slides or contacts |
 
-Status: **0.3.0**, the same build on GitHub and in the Google Play closed test. Download the signed APK from [Releases](https://github.com/HappyRock616/document-slate/releases),
+Status: **0.3.1**, the same build on GitHub and in the Google Play closed test. Download the signed APK from [Releases](https://github.com/HappyRock616/document-slate/releases),
 or add this repository to [Obtainium](https://github.com/ImranR98/Obtainium) for automatic updates.
 Google Play testers: join [the test group](https://groups.google.com/g/document-slate-testers/about). Planned: F-Droid.
 

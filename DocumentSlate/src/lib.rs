@@ -759,10 +759,11 @@ impl SlateApp {
                 }
             }
             edit_bar::FileAction::Status(s) => self.status = s,
-            edit_bar::FileAction::TakePhoto => {
+            #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+            edit_bar::FileAction::TakePhoto { pages, size } => {
                 #[cfg(target_os = "android")]
                 if let Some(app) = self.android.as_ref() {
-                    if let Err(e) = android_bridge::take_photo(app) {
+                    if let Err(e) = android_bridge::take_photo(app, pages, &size) {
                         self.status = format!("Camera failed: {e}");
                     }
                 }

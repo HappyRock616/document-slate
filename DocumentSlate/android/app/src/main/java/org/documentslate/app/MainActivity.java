@@ -179,8 +179,11 @@ public class MainActivity extends GameActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         registerBackCallback();
-        // An import interrupted by the app closing may have left a file in the cache.
-        new Thread(this::emptyImportCache, "scan-import-clean").start();
+        // A scan interrupted by the app closing may have left a file in the cache, or photos.
+        new Thread(() -> {
+            emptyImportCache();
+            removeLeftoverPhotos();
+        }, "scan-clean").start();
         handleViewIntent(getIntent());
     }
 
@@ -188,6 +191,8 @@ public class MainActivity extends GameActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        // This closed the scan camera if it was open: its pages go into the scan first.
+        pendingImages.addAll(ScanCameraActivity.takeUnfinished());
         handleViewIntent(intent);
     }
 
@@ -303,7 +308,7 @@ public class MainActivity extends GameActivity {
             return;
         }
         if (requestCode == TAKE_PHOTO) {
-            finishTakePhoto(resultCode);
+            finishTakePhoto(resultCode, data);
             return;
         }
         if (requestCode == PICK_SCAN_FILES) {
@@ -391,47 +396,43 @@ public class MainActivity extends GameActivity {
     }
 
     // ---- Scan Slate › Camera ---------------------------------------------------------------
-    // Android's own camera app takes the photo and writes it straight into files/scan/ through
-    // the FileProvider (write access for that one file only). The app itself declares no CAMERA
-    // permission and never sees the camera. The photo's path arrives like a picked picture.
+    // ScanCameraActivity takes one or more pages and keeps them as files/scan/photo-….jpg. On Done
+    // each path arrives like a picked picture, with the page's paper size on a second line; Rust
+    // reads the file and removes it.
     private static final int TAKE_PHOTO = 7;
-    private java.io.File photoFile;
 
-    /** Called from Rust: open the camera app. The photo arrives via takePendingImage(). */
-    public void takePhoto() {
-        runOnUiThread(() -> {
-            try {
-                java.io.File dir = new java.io.File(getFilesDir(), "scan");
-                //noinspection ResultOfMethodCallIgnored
-                dir.mkdirs();
-                photoFile = new java.io.File(dir, "photo-" + System.currentTimeMillis() + ".jpg");
-                Uri uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".files", photoFile);
-                Intent shoot = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
-                shoot.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri);
-                shoot.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                shoot.setClipData(android.content.ClipData.newRawUri("photo", uri));
-                startActivityForResult(shoot, TAKE_PHOTO);
-            } catch (android.content.ActivityNotFoundException e) {
-                Log.w(TAG, "no camera app: " + e);
-                photoFile = null;
-            } catch (IllegalArgumentException | SecurityException e) {
-                Log.w(TAG, "camera failed: " + e);
-                photoFile = null;
-            }
-        });
+    /**
+     * Called from Rust: open the scan camera. `pages`: how many pages the scan has already;
+     * `size`: the paper size to start with. The photos arrive via takePendingImage().
+     */
+    public void takePhoto(int pages, String size) {
+        runOnUiThread(() -> startActivityForResult(new Intent(this, ScanCameraActivity.class)
+                .putExtra(ScanCameraActivity.EXTRA_PAGES, pages)
+                .putExtra(ScanCameraActivity.EXTRA_SIZE, size), TAKE_PHOTO));
     }
 
-    private void finishTakePhoto(int resultCode) {
-        java.io.File f = photoFile;
-        photoFile = null;
-        if (f == null) {
+    private void finishTakePhoto(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null) {
+            // Nothing after Discard; the pages if Android closed the camera screen.
+            pendingImages.addAll(ScanCameraActivity.takeUnfinished());
             return;
         }
-        if (resultCode == RESULT_OK && f.length() > 0) {
-            pendingImages.add(f.getAbsolutePath());
-        } else {
+        java.util.ArrayList<String> paths = data.getStringArrayListExtra(ScanCameraActivity.EXTRA_PATHS);
+        java.util.ArrayList<String> sizes = data.getStringArrayListExtra(ScanCameraActivity.EXTRA_SIZES);
+        if (paths == null || sizes == null || paths.size() != sizes.size()) {
+            return;
+        }
+        for (int i = 0; i < paths.size(); i++) {
+            pendingImages.add(paths.get(i) + "\n" + sizes.get(i));
+        }
+    }
+
+    /** Photos left behind when Android closed the app in the middle of a scan: remove them. */
+    private void removeLeftoverPhotos() {
+        java.io.File[] left = new java.io.File(getFilesDir(), "scan").listFiles((d, name) -> name.startsWith("photo-"));
+        for (java.io.File f : left == null ? new java.io.File[0] : left) {
             //noinspection ResultOfMethodCallIgnored
-            f.delete(); // the empty file the camera app didn't fill (cancelled)
+            f.delete();
         }
     }
 

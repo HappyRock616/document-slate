@@ -24,8 +24,8 @@ android {
         applicationId = "org.documentslate.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "0.3.0"
+        versionCode = 8
+        versionName = "0.3.1"
     }
 
     // Two flavors of the same app (same package and version, so one can update the other):

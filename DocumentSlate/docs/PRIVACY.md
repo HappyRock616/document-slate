@@ -1,6 +1,6 @@
 # Document Slate: Privacy Policy
 
-*Effective date: November 20, 2026*
+*Effective date: December 23, 2026*
 
 Document Slate is a free office suite for Android (documents, spreadsheets, slides and PDFs).
 It has no ads, no analytics, no accounts and no AI features.
@@ -40,11 +40,20 @@ Document Slate itself never sends anything anywhere.
 
 ## Permissions
 
-Document Slate requests one Android permission, "use biometric hardware", so it can show
-Android's own fingerprint / face / PIN prompt before your digital ID signs a document. The app
-never sees your fingerprint, face or PIN; Android only tells it "confirmed" or "cancelled".
-It has no internet permission. File and photo access goes through Android's system pickers,
-which give the app access only to the items you select.
+Document Slate has no internet permission. It requests two Android permissions.
+
+**Camera** (optional; Android asks the first time you scan with the camera): used only while Scan
+Slate's camera screen is open, to show the picture and take the pages you press the button for.
+The photos are kept in the app's private storage until the scan reads them, then removed; they are
+not added to your photo gallery and never leave your device unless you save or share the scan. If
+you say no, everything else works, including scanning from saved pictures.
+
+**Use biometric hardware**: lets the app show Android's own fingerprint / face / PIN prompt before
+your digital ID signs a document. The app never sees your fingerprint, face or PIN; Android only
+tells it "confirmed" or "cancelled".
+
+File and photo access goes through Android's system pickers, which give the app access only to the
+items you select.
 
 The version from GitHub and F-Droid can also ask for "All files access" (optional, off until
 you turn it on in Android's settings). With it, the folder tabs list the documents in your

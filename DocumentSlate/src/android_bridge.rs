@@ -164,11 +164,13 @@ pub fn pick_image(app: &AndroidApp) -> Result<(), String> {
     })
 }
 
-/// `MainActivity.takePhoto()`: Android's camera app writes a photo into files/scan/; its path
-/// arrives like a picked picture, via [`take_pending_image`]. No camera permission is needed.
-pub fn take_photo(app: &AndroidApp) -> Result<(), String> {
+/// `MainActivity.takePhoto(pages, size)`: the scan camera (ScanCameraActivity), counting on from
+/// `pages` and showing the frame of paper size `size`. Each photo's path arrives like a picked
+/// picture, via [`take_pending_image`], with its paper size on a second line.
+pub fn take_photo(app: &AndroidApp, pages: usize, size: &str) -> Result<(), String> {
     with_activity(app, |env, act| {
-        env.call_method(act, "takePhoto", "()V", &[])?;
+        let size = env.new_string(size)?;
+        env.call_method(act, "takePhoto", "(ILjava/lang/String;)V", &[(pages as i32).into(), (&size).into()])?;
         Ok(())
     })
 }

@@ -235,19 +235,24 @@ impl PdfScreen {
         self.say(text);
     }
 
-    /// Scroll to page `page` (0-based).
     /// Scanner beams to draw (Scan Slate's text recognition): (page, how far down, 0..1).
     pub(crate) fn set_beams(&mut self, beams: Vec<(usize, f32)>) {
         self.v.beams = beams;
     }
 
-    /// How far the pages are scrolled, to keep the place when the document is reopened.
-    pub(crate) fn scroll_offset(&self) -> f32 {
-        self.v.last_offset
+    /// Keep the scanner beam in view from now on, until the user scrolls.
+    pub(crate) fn follow_beam(&mut self) {
+        self.v.follow_beam = true;
     }
 
-    pub(crate) fn set_scroll_offset(&mut self, offset: f32) {
-        self.v.set_offset = Some(offset);
+    /// This is `old`'s document, made again: go on at its place, with its zoom, message and page
+    /// pictures. `from[i]`: which page of `old` page `i` was.
+    pub(crate) fn go_on_from(&mut self, old: PdfScreen, from: &[Option<usize>]) {
+        self.refresh();
+        self.scroll_id = old.scroll_id;
+        self.toast = old.toast;
+        self.toast_new = old.toast_new;
+        self.v.go_on_from(old.v, from);
     }
 
     /// Re-read the document's lists if it changed.
