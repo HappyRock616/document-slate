@@ -23,7 +23,7 @@ pdfcraft-render = { path = "../../../PageSlate/crates/render" }
 # The engine's Word / PowerPoint / HTML / RTF / Markdown writers (Scan Slate's other formats).
 pdfcraft-export = { path = "../../../PageSlate/crates/export" }
 # Image encoding for scanned pages (the engine's own codec crate, same revision as PageSlate).
-craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 
 [dev-dependencies]
 
@@ -31,12 +31,12 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "0
 # apply from the top-level workspace, so we must repeat them here or the engine won't compile the
 # same way. These are PDF parsing/drawing crates, NOT the egui/winit window stack.
 [patch.crates-io]
-hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
-hayro = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
-hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
-hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
-hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
-hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 lopdf = { path = "../../../PageSlate/vendor/lopdf" }
 vello_common = { path = "../../../PageSlate/vendor/vello_common" }
 vello_cpu = { path = "../../../PageSlate/vendor/vello_cpu" }

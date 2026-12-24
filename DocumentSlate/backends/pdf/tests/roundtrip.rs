@@ -273,6 +273,16 @@ fn edit_text_images_links() {
 }
 
 #[test]
+fn added_text_keeps_accents_greek_and_cyrillic() {
+    let words = "Příliš žluťoučký · Καλημέρα · Привет";
+    let mut doc = PdfDoc::create_blank(595.28, 841.89, 1).unwrap();
+    doc.add_text(0, [72.0, 150.0, 500.0, 180.0], words, TextStyle { size: 16.0, ..TextStyle::default() }).unwrap();
+    let (_, again) = save_and_reopen(&doc, "added-scripts.pdf");
+    let item = again.added_items().into_iter().find_map(|i| i.text).unwrap();
+    assert_eq!(item, words);
+}
+
+#[test]
 fn properties_print_blank() {
     let mut doc = PdfDoc::create_blank(595.28, 841.89, 2).unwrap();
     assert_eq!(doc.page_count(), 2);

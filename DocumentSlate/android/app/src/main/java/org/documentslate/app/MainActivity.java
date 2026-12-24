@@ -178,6 +178,9 @@ public class MainActivity extends GameActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Started with a physical keyboard in use, Android would lay its focus highlight (a white
+        // tint) over the whole app, and keep it there.
+        if (mSurfaceView != null) mSurfaceView.setDefaultFocusHighlightEnabled(false);
         registerBackCallback();
         // A scan interrupted by the app closing may have left a file in the cache, or photos.
         new Thread(() -> {

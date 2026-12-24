@@ -1,0 +1,5 @@
+- Word Slate keeps more of a Word file when saving: list numbering, tracked table changes, form fields, comment links and picture crops.
+- Page layout closer to Microsoft Word, less memory for pictures, safer Replace All.
+- New documents use the free Inter font. It also stands in for Aptos, so lines may break in slightly different places.
+- Page Slate: text you add keeps accents, Greek and Cyrillic.
+- Fixed: washed-out colors when the app was opened with a keyboard attached.

@@ -243,8 +243,8 @@ impl WordViewer {
 
     /// A new blank document (the engine's Normal template on the region's paper size).
     pub fn new_blank(name: &str) -> Self {
-        let probe = Session::new(wordcraft_engine::doc::Document::new());
-        let doc = probe.blank_document();
+        let mut probe = Session::new(wordcraft_engine::doc::Document::new());
+        let doc = probe.normal_document();
         Self::from_session(name, Vec::new(), Session::new(doc))
     }
 
