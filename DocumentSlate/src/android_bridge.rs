@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use jni::objects::{JByteArray, JObject, JString};
+use jni::objects::{JByteArray, JObject, JObjectArray, JString};
 use jni::{AttachGuard, JavaVM};
 use winit::platform::android::activity::AndroidApp;
 
@@ -367,13 +367,30 @@ pub fn take_link_error(app: &AndroidApp) -> Option<String> {
     .flatten()
 }
 
-/// `MainActivity.copyText(label, text)`: put text on the clipboard.
-pub fn copy_text(app: &AndroidApp, label: &str, text: &str) -> Result<(), String> {
+/// `MainActivity.clipPut(text, html)`: 0 = too big, 1 = copied, 2 = copied and Android says so itself.
+pub fn clip_put(app: &AndroidApp, text: &str, html: Option<&str>) -> Result<i32, String> {
     with_activity(app, |env, act| {
-        let l = env.new_string(label)?;
         let t = env.new_string(text)?;
-        env.call_method(act, "copyText", "(Ljava/lang/String;Ljava/lang/String;)V", &[(&l).into(), (&t).into()])?;
-        Ok(())
+        let h: JObject<'_> = match html {
+            Some(h) => env.new_string(h)?.into(),
+            None => JObject::null(),
+        };
+        env.call_method(act, "clipPut", "(Ljava/lang/String;Ljava/lang/String;)I", &[(&t).into(), (&h).into()])?.i()
+    })
+}
+
+/// `MainActivity.clipGet()`: the clipboard's text and its HTML form, or `None` when it has no text.
+pub fn clip_get(app: &AndroidApp) -> Result<Option<(String, Option<String>)>, String> {
+    with_activity(app, |env, act| {
+        let r = env.call_method(act, "clipGet", "()[Ljava/lang/String;", &[])?.l()?;
+        if r.is_null() {
+            return Ok(None);
+        }
+        let r = JObjectArray::from(r);
+        let text = env.get_object_array_element(&r, 0)?;
+        let html = env.get_object_array_element(&r, 1)?;
+        let Some(text) = opt_string(env, text)? else { return Ok(None) };
+        Ok(Some((text, opt_string(env, html)?)))
     })
 }
 

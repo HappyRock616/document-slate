@@ -428,3 +428,34 @@ fn the_pages_follow_the_scanner_beam() {
     // Shorter than the screen: it stays.
     assert_eq!(follow_offset(0.0, 700.0, 800.0, 750.0, 0.03), 0.0);
 }
+
+/// Edit mode: text picked on the page copies, the clipboard pastes as new text in the middle of
+/// the screen, and text you added can be cut.
+#[test]
+fn clipboard_in_edit_mode() {
+    use crate::clip::Op;
+    let ctx = eframe::egui::Context::default();
+    let mut s = open();
+    s.set_editing(true);
+    s.v.middle = Some((1, [300.0, 400.0]));
+    assert!(!s.can_clip().unwrap().copy);
+    s.clip(&ctx, Op::SelectAll);
+    assert!(s.can_clip().unwrap().copy && !s.can_clip().unwrap().cut);
+    s.clip(&ctx, Op::Copy);
+    assert!(crate::clip::get().unwrap().text.contains("Lorem ipsum"));
+    crate::clip::put("Pasted line".into(), None, false);
+    s.clip(&ctx, Op::Paste);
+    let en = s.e.entry.take().expect("the input row opens");
+    assert_eq!((en.kind.clone(), en.page, en.text.as_str()), (EntryKind::AddText, 1, "Pasted line"));
+    s.commit_entry(en);
+    s.refresh();
+    let added = s.cache.added.iter().find(|a| a.page == 1).cloned().expect("on the page");
+    assert_eq!(added.text.as_deref(), Some("Pasted line"));
+    crate::clip::put("something else".into(), None, false);
+    s.e.selected = Some(super::tools::Sel::Added(added));
+    assert!(s.can_clip().unwrap().cut);
+    s.clip(&ctx, Op::Cut);
+    s.refresh();
+    assert_eq!(crate::clip::get().unwrap().text, "Pasted line");
+    assert!(!s.cache.added.iter().any(|a| a.page == 1));
+}

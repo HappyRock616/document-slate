@@ -8,6 +8,8 @@ use slate_pdf::{FieldKind, LinkTarget, MarkupKind, PageSnapshot, RenderedImage, 
 
 use super::tools::{Entry, EntryKind, Sel, Tab, TouchTool};
 use super::PdfScreen;
+use crate::clip::Can;
+use crate::doc_screen::DocScreen as _;
 use crate::doc_screen::ScreenCtx;
 
 /// Gap between pages, in screen points.
@@ -129,6 +131,12 @@ pub(super) struct Pick {
     made: f64,
 }
 
+impl Pick {
+    pub(super) fn page(&self) -> usize {
+        self.page
+    }
+}
+
 /// Viewer state.
 pub(super) struct View {
     worker: Option<Worker>,
@@ -170,6 +178,8 @@ pub(super) struct View {
     pub follow_beam: bool,
     /// Text selected for copying.
     pub pick: Option<Pick>,
+    /// The page and the point on it in the middle of the screen (where a paste goes).
+    pub middle: Option<(usize, ViewPoint)>,
 }
 
 impl Default for View {
@@ -206,6 +216,7 @@ impl Default for View {
             beams: Vec::new(),
             follow_beam: true,
             pick: None,
+            middle: None,
         }
     }
 }
@@ -519,7 +530,7 @@ impl PdfScreen {
 
         let mut area = egui::ScrollArea::both().id_salt(("pdf-pages", self.scroll_id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let drawing = self.editing && self.e.tool.is_drag();
-        if self.editing {
+        if drawing {
             self.v.pick = None;
         }
         let handle_held = self.v.pick.as_ref().is_some_and(|p| p.grab.is_some());
@@ -630,7 +641,12 @@ impl PdfScreen {
                 }
             }
             let picked_now = self.v.pick.as_ref().is_some_and(|p| now - p.made < 1.0);
-            if resp.clicked() && !self.editing && !picked_now && self.v.pick.take().is_some() {
+            let mid = ui.clip_rect().center();
+            self.v.middle = page_rects.iter().enumerate().min_by(|a, b| a.1.distance_to_pos(mid).total_cmp(&b.1.distance_to_pos(mid))).map(|(i, r)| {
+                let l = (mid.clamp(r.min, r.max) - r.min) / scale;
+                (i, [l.x, l.y])
+            });
+            if resp.clicked() && !picked_now && self.v.pick.take().is_some() {
                 // A tap clears the text selection (and does nothing else).
             } else if resp.clicked() && !picked_now {
                 match pos.and_then(on_page) {
@@ -654,13 +670,15 @@ impl PdfScreen {
                     }
                 }
             }
-            // Viewer: long-press selects the word under the finger; away from text it reads a
-            // barcode too small to find at screen resolution.
-            if !self.editing && (resp.long_touched() || resp.secondary_clicked()) {
+            // Long-press selects the word under the finger (unless a drawing tool is on); away from
+            // text the viewer reads a barcode too small to find at screen resolution.
+            if !drawing && (resp.long_touched() || resp.secondary_clicked()) {
                 if let Some((page, pt)) = pos.and_then(on_page) {
                     let reach = 4.0 + 8.0 / scale;
                     let word = self.doc.as_mut().and_then(|doc| doc.word_near(page, pt, reach));
-                    if !word.is_some_and(|(a, b)| self.set_pick(page, [a, b], None, now)) {
+                    if word.is_some_and(|(a, b)| self.set_pick(page, [a, b], None, now)) {
+                        self.e.selected = None;
+                    } else if !self.editing {
                         self.read_spot(ui.ctx(), page, pt);
                     }
                 }
@@ -671,8 +689,8 @@ impl PdfScreen {
                         self.v.scanner.draw_badges(ui.painter(), i, *r, scale, accent);
                     }
                 }
-                self.pick_overlay(ui, &page_rects, scale, accent, now);
             }
+            self.pick_overlay(ui, &page_rects, scale, accent, now);
             if self.editing && self.e.selected.is_some() {
                 self.selection_overlay(ui, &page_rects, scale, accent);
             }
@@ -1102,7 +1120,7 @@ impl PdfScreen {
             painter.line_segment([foot, knob], Stroke::new(2.0, accent));
             painter.circle_filled(knob, 9.0, accent);
             painter.circle_stroke(knob, 9.0, Stroke::new(2.0, Color32::WHITE));
-            let h = ui.interact(Rect::from_center_size(knob, egui::vec2(44.0, 44.0)), ui.scope_id().with(("pdf-pick-handle", k)), Sense::drag());
+            let h = ui.interact(crate::clip::handle_hit(knob, Some(spots[1 - k].0 + egui::vec2(0.0, 13.0)), 44.0), ui.scope_id().with(("pdf-pick-handle", k)), Sense::drag());
             let finger = h.interact_pointer_pos();
             if h.drag_started()
                 && let Some(f) = finger
@@ -1133,40 +1151,14 @@ impl PdfScreen {
             }
         }
 
-        // The bar above the selection (below it when the selection starts near the top).
+        // The pop-up menu next to the selection.
         let clip = ui.clip_rect();
         if grab.is_some() || !clip.intersects(all) {
             return;
         }
         let ctx = ui.ctx().clone();
-        let above = all.top() - 52.0;
-        let y = if above > clip.top() + 4.0 { above } else { all.bottom() + 30.0 };
-        let x = all.left().clamp(clip.left() + 8.0, (clip.right() - 220.0).max(clip.left() + 8.0));
-        let mut action = None;
-        egui::Area::new(egui::Id::unique("pdf-pick-bar")).order(egui::Order::Foreground).fixed_pos(egui::pos2(x, y)).show(&ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("Copy").clicked() {
-                        action = Some(true);
-                    }
-                    if ui.button("Select all").clicked() {
-                        action = Some(false);
-                    }
-                });
-            });
-        });
-        match action {
-            Some(true) => {
-                let text = self.v.pick.take().map(|p| p.text).unwrap_or_default();
-                crate::links::copy(&text, &ctx);
-            }
-            Some(false) => {
-                let n = self.doc.as_mut().map_or(0, |doc| doc.glyph_count(page));
-                if n > 0 {
-                    self.set_pick(page, [0, n - 1], None, now);
-                }
-            }
-            None => {}
+        if let Some(op) = crate::clip::bar(&ctx, "pdf", all, clip, Can::viewer(true)) {
+            self.clip(&ctx, op);
         }
     }
 

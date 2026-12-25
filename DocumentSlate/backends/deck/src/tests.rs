@@ -351,7 +351,7 @@ fn copy_paste_objects() {
     assert_eq!(d.objects().len(), 2);
     d.cut().unwrap();
     assert_eq!(d.objects().len(), 1);
-    d.paste_text("plain text").unwrap();
+    d.paste_text("plain text", None).unwrap();
     assert!(d.objects().len() >= 2);
 }
 

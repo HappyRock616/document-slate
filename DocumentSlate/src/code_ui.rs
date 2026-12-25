@@ -573,6 +573,7 @@ impl CodeScreen {
         }
         let editing = self.editing;
         let edit_id = self.edit_id;
+        let accent = ui.visuals().selection.bg_fill;
         let scroll_to = self.scroll_to.take();
         let text = &mut self.text;
         let painted = &mut self.painted;
@@ -580,6 +581,10 @@ impl CodeScreen {
         let mut drag = egui::Vec2::ZERO;
         let mut tap = false;
         let mut placed: Option<(usize, bool)> = None;
+        // Where a long press or double tap was (opens the Cut / Copy / Paste menu there), and the
+        // selection as a dragged handle leaves it.
+        let mut menu_at: Option<egui::Pos2> = None;
+        let mut stretched: Option<(usize, usize)> = None;
         // Touch with the keyboard up: the scroll catcher below sits over the text box, and egui
         // would drop the focus (closing the keyboard) on any press the text box doesn't get.
         // The catcher's taps place the caret instead, so keep the focus while the editor draws.
@@ -619,11 +624,16 @@ impl CodeScreen {
             let galley_pos = out.galley_pos;
             // Where a tap at `p` puts the caret (a char index).
             let char_at_pos = |p: egui::Pos2| -> usize { out.galley.cursor_from_pos(p - galley_pos).index.0 };
+            // Where its pop-up goes: by the word itself, the finger may be a line below the last one.
+            let by_word = |p: egui::Pos2, c: usize| egui::pos2(p.x, out.galley.pos_from_cursor(CCursor::new(c)).translate(galley_pos.to_vec2()).center().y);
             // Touch: egui focuses an unfocused text box on a tap without placing the caret (it
             // lands at the end of the file), so place it here.
-            if touch && editing && !focused && out.response.clicked() {
+            if touch && editing && !focused && (out.response.clicked() || out.response.long_touched()) {
                 if let Some(p) = out.response.interact_pointer_pos() {
-                    placed = Some((char_at_pos(p), false));
+                    let word = out.response.long_touched();
+                    let c = char_at_pos(p);
+                    placed = Some((c, word));
+                    menu_at = word.then(|| by_word(p, c));
                 }
             }
             // Scroll a found line / go-to target into view.
@@ -661,9 +671,36 @@ impl CodeScreen {
                 if d.dragged() {
                     drag = d.drag_delta();
                 }
-                if d.clicked() || d.double_clicked() {
+                let word = d.double_clicked() || d.long_touched();
+                if d.clicked() || word {
                     if let Some(p) = d.interact_pointer_pos() {
-                        placed = Some((char_at_pos(p), d.double_clicked()));
+                        let c = char_at_pos(p);
+                        placed = Some((c, word));
+                        menu_at = word.then(|| by_word(p, c));
+                    }
+                }
+                // Two round handles under the ends of the selection: a drag elsewhere scrolls,
+                // so these are how it grows.
+                if let Some(r) = out.cursor_range.filter(|r| !r.is_empty()) {
+                    let (a, b) = (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0));
+                    let knobs = [a, b].map(|c| out.galley.pos_from_cursor(CCursor::new(c)).translate(galley_pos.to_vec2()).center_bottom() + egui::vec2(0.0, 11.0));
+                    for (which, c) in [(0usize, a), (1usize, b)] {
+                        let at = out.galley.pos_from_cursor(CCursor::new(c)).translate(galley_pos.to_vec2());
+                        let knob = knobs[which];
+                        if !clip.expand(12.0).contains(knob) {
+                            continue;
+                        }
+                        ui.painter().line_segment([at.center_top(), at.center_bottom()], egui::Stroke::new(2.0, accent));
+                        ui.painter().circle_filled(knob, 9.0, accent);
+                        let h = ui.interact(crate::clip::handle_hit(knob, Some(knobs[1 - which]), 40.0), edit_id.with(("sel-handle", which)), egui::Sense::drag());
+                        if let Some(p) = crate::clip::handle_aim(&h, at.center()).filter(|_| h.dragged()) {
+                            // The ends don't cross.
+                            let c = char_at_pos(p);
+                            stretched = Some(if which == 0 { (c.min(b - 1), b) } else { (a, c.max(a + 1)) });
+                        }
+                        if h.drag_stopped() {
+                            menu_at = Some(at.center());
+                        }
                     }
                 }
             }
@@ -680,10 +717,18 @@ impl CodeScreen {
             ctx.request_repaint();
         }
         self.tapped |= tap;
+        if let Some(p) = menu_at {
+            crate::clip::open_box_bar(self.edit_id, p);
+        }
+        if let Some((a, b)) = stretched {
+            self.pending_sel = Some((text::byte_at(&self.text, a), text::byte_at(&self.text, b)));
+            ctx.request_repaint();
+        }
         if let Some((c, word)) = placed {
             let at = text::byte_at(&self.text, c);
             self.pending_sel = Some(if word { text::word_at(&self.text, at) } else { (at, at) });
             ctx.memory_mut(|m| m.request_focus(self.edit_id));
+            crate::clip::text_tapped();
             ctx.request_repaint();
         }
         let off = area.state.clamped_offset();
@@ -1226,6 +1271,16 @@ impl DocScreen for CodeScreen {
         self.save_prefs();
     }
 
+    fn can_clip(&self) -> Option<crate::clip::Can> {
+        Some(crate::clip::Can::editor(self.sel.1 > self.sel.0))
+    }
+    fn clip(&mut self, ctx: &egui::Context, op: crate::clip::Op) {
+        // (Only asked when the editor isn't focused.) The text box does the work: focus it with
+        // the selection it had.
+        self.pending_sel = Some(self.sel);
+        ctx.memory_mut(|m| m.request_focus(self.edit_id));
+        crate::clip::send(ctx, op);
+    }
     fn undo(&mut self) {
         self.step_history(true);
     }
@@ -1395,5 +1450,100 @@ mod tests {
         c.sel = (0, c.text.len());
         c.comment_op(2.0);
         assert!(c.text.starts_with("# z = 1\n# y = 2"));
+    }
+
+    /// A long press (also the first one, before the keyboard is up) selects the word under the
+    /// finger, a handle stretches the selection, and cut and paste go through the clipboard.
+    #[test]
+    fn long_press_handles_and_clipboard() {
+        use crate::clip::Op;
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let cx = ScreenCtx { accent: Color32::RED, dark: true, scratch: std::env::temp_dir().join("ds-code-clip-test"), top_inset: 0.0, bottom_inset: 0.0 };
+        let mut c = CodeScreen::open("a.py", b"first_word = 12345\nsecond = 2\n");
+        c.set_editing(true);
+        let mut t = 0.0;
+        let mut frame = |c: &mut CodeScreen, events: Vec<egui::Event>, dt: f64| {
+            t += dt;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(393.0, 851.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            crate::clip::feed(&mut raw);
+            let mut out = ctx.run_ui(raw, |ui| {
+                crate::clip::begin(ui.ctx());
+                egui::CentralPanel::default().show(ui, |ui| c.editor(ui, cx.dark));
+                crate::clip::text_boxes(ui.ctx(), ui.ctx().content_rect());
+                crate::clip::end(ui.ctx());
+            });
+            out.textures_delta.clear();
+        };
+        let touch = |p: egui::Pos2, down: bool| {
+            let phase = if down { egui::TouchPhase::Start } else { egui::TouchPhase::End };
+            vec![
+                egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: p, force: None },
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() },
+            ]
+        };
+        for _ in 0..3 {
+            frame(&mut c, vec![], 0.03);
+        }
+        // The first line, a bit right of the line numbers; before and after the box has focus.
+        let p = egui::pos2(75.0, 22.0);
+        for round in 0..2 {
+            frame(&mut c, touch(p, true), 0.03);
+            for _ in 0..40 {
+                frame(&mut c, vec![], 0.03);
+            }
+            frame(&mut c, touch(p, false), 0.03);
+            frame(&mut c, vec![], 1.0);
+            assert_eq!(&c.text[c.sel.0..c.sel.1], "first_word", "round {round}");
+        }
+        assert!(c.can_clip().unwrap().copy);
+        // Drag the right handle far to the right: to the end of the line.
+        let font = egui::FontId::monospace(c.prefs.size);
+        let (w, h) = ctx.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
+        let gutter = (2.0 * w + 14.0).ceil();
+        let knob = egui::pos2(8.0 + gutter + 6.0 + 10.0 * w, 8.0 + 6.0 + h + 11.0);
+        frame(&mut c, touch(knob, true), 0.03);
+        for i in 1..=8 {
+            frame(&mut c, vec![egui::Event::PointerMoved(knob + egui::vec2(20.0 * i as f32, 0.0))], 0.03);
+        }
+        frame(&mut c, touch(knob + egui::vec2(160.0, 0.0), false), 0.03);
+        frame(&mut c, vec![], 1.0);
+        assert_eq!(&c.text[c.sel.0..c.sel.1], "first_word = 12345");
+        c.clip(&ctx, Op::Cut);
+        frame(&mut c, vec![], 0.03);
+        frame(&mut c, vec![], 0.03);
+        assert_eq!(c.text, "\nsecond = 2\n");
+        assert_eq!(crate::clip::get().unwrap().text, "first_word = 12345");
+        c.clip(&ctx, Op::Paste);
+        frame(&mut c, vec![], 0.03);
+        frame(&mut c, vec![], 0.03);
+        assert_eq!(c.text, "first_word = 12345\nsecond = 2\n");
+        // A finger well below the last line: the pop-up goes by the word, never over it (on the
+        // first press, before the box has the focus, and on the next one).
+        ctx.memory_mut(|m| m.surrender_focus(c.edit_id));
+        let mut c = CodeScreen::open("b.py", b"a = 1\nbb = 2");
+        c.set_editing(true);
+        for _ in 0..3 {
+            frame(&mut c, vec![], 0.03);
+        }
+        let word = egui::Rect::from_min_size(egui::pos2(8.0 + gutter + 6.0, 8.0 + 6.0 + h), egui::vec2(6.0 * w, h));
+        for round in 0..2 {
+            let p = egui::pos2(75.0, 90.0);
+            frame(&mut c, touch(p, true), 0.03);
+            for _ in 0..40 {
+                frame(&mut c, vec![], 0.03);
+            }
+            frame(&mut c, touch(p, false), 0.03);
+            frame(&mut c, vec![], 1.0);
+            assert!(c.sel.1 > c.sel.0, "round {round}");
+            let bar = crate::clip::shown_bar().unwrap();
+            assert!(!bar.intersects(word), "round {round}: {bar:?} over {word:?}");
+        }
     }
 }

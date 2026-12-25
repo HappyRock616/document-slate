@@ -420,3 +420,70 @@ fn viewer_link_taps() {
     assert_eq!(s.link_tap(1, 675.0, 175.0, n), Some(LinkGo::Slide(2)));
     assert_eq!(s.link_tap(1, 40.0, 480.0, n), None);
 }
+
+/// Copy, cut and paste typed text and whole objects; the round handles stretch a text selection.
+#[test]
+fn clipboard_text_objects_and_handles() {
+    use crate::clip::Op;
+    let mut s = blank_slide_screen();
+    let id = s.doc.insert_text_box(Some(slate_deck::edit::Rect::new(100.0, 100.0, 500.0, 60.0)), "alpha bravo charlie").unwrap();
+    s.doc.edit_text(id, Some((0, 8))).unwrap();
+    let mut h = Harness::new(s);
+    let ectx = h.ctx.clone();
+    assert!(!h.s.can_clip().unwrap().copy, "just a caret");
+    // A double tap on a word selects it and opens the menu.
+    let (a, b) = h.s.doc.caret().unwrap();
+    let on_word = h.screen(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0));
+    for _ in 0..2 {
+        h.frame(vec![egui::Event::PointerMoved(on_word), Harness::press(on_word, true)]);
+        h.frame(vec![Harness::press(on_word, false)]);
+    }
+    h.frame(vec![]);
+    h.t += 1.0;
+    assert!(h.s.can_clip().unwrap().copy && h.s.sel_bar);
+    h.s.clip(&ectx, Op::Copy);
+    assert_eq!(crate::clip::get().unwrap().text, "bravo");
+    let place = rect_of(&h.s, id);
+    // Drag the right handle to the end of the text: "bravo charlie".
+    let q = *h.s.doc.text_selection_quads().last().unwrap();
+    let foot = h.screen(q[2]);
+    h.drag(foot + egui::vec2(0.0, 11.0), foot + egui::vec2(150.0, 11.0));
+    h.s.clip(&ectx, Op::Copy);
+    assert_eq!(crate::clip::get().unwrap().text, "bravo charlie");
+    // Past the left one and back, touched off center.
+    let foot = h.screen(h.s.doc.text_selection_quads().last().unwrap()[2]);
+    let from = foot + egui::vec2(5.0, 16.0);
+    let left = h.screen(h.s.doc.text_selection_quads().first().unwrap()[3]);
+    h.drag(from, from + egui::vec2(left.x - foot.x - 100.0, 0.0));
+    h.s.clip(&ectx, Op::Copy);
+    assert_eq!(crate::clip::get().unwrap().text.trim(), "alpha");
+    let foot = h.screen(h.s.doc.text_selection_quads().first().unwrap()[3]);
+    h.drag(foot + egui::vec2(0.0, 11.0), foot + egui::vec2(300.0, 11.0));
+    h.s.clip(&ectx, Op::Copy);
+    assert_eq!(crate::clip::get().unwrap().text, "bravo charlie");
+    // And the left one to the start.
+    let q = *h.s.doc.text_selection_quads().first().unwrap();
+    let foot = h.screen(q[3]);
+    h.drag(foot + egui::vec2(0.0, 11.0), foot + egui::vec2(-120.0, 11.0));
+    assert_eq!(rect_of(&h.s, id), place, "dragging the handles never moves the box");
+    h.s.clip(&ectx, Op::Cut);
+    let c = crate::clip::get().unwrap();
+    assert_eq!(c.text, "alpha bravo charlie");
+    assert!(c.html.is_none_or(|x| !x.to_lowercase().contains("craft")));
+    assert_eq!(h.s.doc.text_of(id).unwrap(), "");
+    crate::clip::put("from outside".into(), None, false);
+    h.s.clip(&ectx, Op::Paste);
+    assert_eq!(h.s.doc.text_of(id).unwrap(), "from outside");
+    // Whole objects.
+    h.s.doc.exit_text().unwrap();
+    h.s.doc.select(&[id]).unwrap();
+    let n = h.s.doc.objects().len();
+    h.s.clip(&ectx, Op::Copy);
+    h.s.clip(&ectx, Op::Paste);
+    assert_eq!(h.s.doc.objects().len(), n + 1);
+    h.s.clip(&ectx, Op::SelectAll);
+    assert_eq!(h.s.doc.selected().len(), n + 1);
+    h.s.clip(&ectx, Op::Cut);
+    assert!(h.s.doc.objects().is_empty());
+    assert!(!h.s.can_clip().unwrap().cut);
+}

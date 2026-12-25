@@ -23,6 +23,8 @@ Status as of 2026-11-19: version 0.1.0 released. All four tools run in one app a
 - **Links and barcodes (all tools)**: tap a link, QR code or barcode in a document to see what it
   holds and open web addresses in the default browser; Insert › Barcode makes QR, Data Matrix,
   Aztec, PDF417, Code 128/39, EAN-13 and UPC-A.
+- **Clipboard (all tools, 0.3.2)**: Cut, Copy, Paste and Select all under the edit bar, the same in
+  a pop-up on a long press or double tap; formatting goes to and from other apps (text + HTML).
 
 ## Before the first release
 
@@ -42,8 +44,8 @@ Status as of 2026-11-19: version 0.1.0 released. All four tools run in one app a
 
 **GridSlate**: CSV import options, ODS save, numeric keyboard, edit charts and pictures.
 
-**DeckSlate**: cut/copy/paste, multi-select, comments, background pictures, slideshow pen and
-laser, .odp support.
+**DeckSlate**: multi-select, copy text while viewing, comments, background pictures, slideshow pen
+and laser, .odp support.
 
 **PageSlate**: merge / insert pages from another PDF, drag to reorder pages, crop by dragging,
 restyle existing comments (select and copy text and OCR are done since 0.3.0).

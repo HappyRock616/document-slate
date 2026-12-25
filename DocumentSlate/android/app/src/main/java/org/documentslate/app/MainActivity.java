@@ -927,14 +927,50 @@ public class MainActivity extends GameActivity {
         return e;
     }
 
-    /** Called from Rust: copy text to the clipboard (barcode contents, Wi-Fi passwords). */
-    public void copyText(String label, String text) {
-        runOnUiThread(() -> {
+    // ---- Clipboard ------------------------------------------------------------------------
+
+    /** Most characters handed to the clipboard: Android refuses more than about 1 MB (2 bytes each). */
+    private static final int CLIP_MAX = 400_000;
+
+    /**
+     * Called from Rust: put text on the clipboard, with the same text as HTML when it has
+     * formatting. 0 = too big (nothing copied), 1 = copied, 2 = copied and Android shows its own
+     * preview of it (Android 13 and later).
+     */
+    public int clipPut(String text, String html) {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null || text.length() > CLIP_MAX) {
+            return 0;
+        }
+        boolean rich = html != null && text.length() + html.length() <= CLIP_MAX;
+        try {
+            cm.setPrimaryClip(rich
+                    ? android.content.ClipData.newHtmlText("Document Slate", text, html)
+                    : android.content.ClipData.newPlainText("Document Slate", text));
+        } catch (RuntimeException e) {
+            return 0;
+        }
+        return android.os.Build.VERSION.SDK_INT >= 33 ? 2 : 1;
+    }
+
+    /** Called from Rust: {text, HTML or null} from the clipboard, or null when it holds no text. */
+    public String[] clipGet() {
+        try {
             android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text));
+            android.content.ClipData clip = cm == null ? null : cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return null;
             }
-        });
+            android.content.ClipData.Item item = clip.getItemAt(0);
+            String html = item.getHtmlText();
+            CharSequence text = item.getText();
+            if (text == null && html != null) {
+                text = item.coerceToText(this);
+            }
+            return text == null ? null : new String[] {text.toString(), html};
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     // ---- Screen lock confirmation (digital IDs) ------------------------------------------

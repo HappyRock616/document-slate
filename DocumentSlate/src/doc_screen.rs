@@ -78,6 +78,13 @@ pub trait DocScreen {
     }
 
     // ---- edit mode --------------------------------------------------------------------------
+    /// Which of Cut / Copy / Paste / Select all work now (the strip under the edit bar). `None`:
+    /// this screen has nothing to select, so no strip.
+    fn can_clip(&self) -> Option<crate::clip::Can> {
+        None
+    }
+    /// Do one of them on the document (a focused text box is handled by the shell).
+    fn clip(&mut self, _ctx: &egui::Context, _op: crate::clip::Op) {}
     fn undo(&mut self);
     fn redo(&mut self);
     /// The bottom edit bar: tool rows and the tab strip. Returns a file action a tool asked for.

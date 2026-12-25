@@ -164,24 +164,32 @@ impl GridDoc {
 
     // ------------------------------------------------------------------ clipboard (long-press menu)
 
-    /// Copies cells into the engine's clipboard. Returns tab-separated text for Android's
-    /// system clipboard.
-    pub fn copy(&mut self, area: Area) -> Result<String, String> {
-        let r = self.run("edit.copy", json!({ "range": area.a1() }))?;
-        Ok(r.get("text").and_then(Json::as_str).unwrap_or_default().to_string())
+    /// Copies cells into the engine's clipboard. Returns them for Android's system clipboard:
+    /// tab-separated text, and an HTML table.
+    pub fn copy(&mut self, area: Area) -> Result<(String, Option<String>), String> {
+        self.copied("edit.copy", area)
     }
     /// Cut: the cells move when pasted (like Excel).
-    pub fn cut(&mut self, area: Area) -> Result<String, String> {
-        let r = self.run("edit.cut", json!({ "range": area.a1() }))?;
-        Ok(r.get("text").and_then(Json::as_str).unwrap_or_default().to_string())
+    pub fn cut(&mut self, area: Area) -> Result<(String, Option<String>), String> {
+        self.copied("edit.cut", area)
+    }
+    fn copied(&mut self, cmd: &str, area: Area) -> Result<(String, Option<String>), String> {
+        let r = self.run(cmd, json!({ "range": area.a1() }))?;
+        let s = |k: &str| r.get(k).and_then(Json::as_str).map(str::to_string);
+        Ok((s("text").unwrap_or_default(), s("html")))
     }
     /// Pastes the engine clipboard at `at` (formulas, values and formats).
     pub fn paste(&mut self, at: Addr) -> Result<(), String> {
         self.run("edit.paste", json!({ "at": at.a1() })).map(|_| ())
     }
-    /// Pastes plain text from another app (tab/newline separated) at `at`.
-    pub fn paste_text(&mut self, at: Addr, text: &str) -> Result<(), String> {
-        self.run("edit.paste", json!({ "at": at.a1(), "text": text })).map(|_| ())
+    /// Pastes what the system clipboard holds at `at`: text (tab/newline separated) and, if the
+    /// source gave one, its HTML table. The engine's own copy when it is still the same text.
+    pub fn paste_text(&mut self, at: Addr, text: &str, html: Option<&str>) -> Result<(), String> {
+        let mut p = json!({ "at": at.a1(), "text": text });
+        if let Some(h) = html {
+            p["html"] = json!(h);
+        }
+        self.run("edit.paste", p).map(|_| ())
     }
     /// "Paste values only": pastes results, not formulas or formats.
     pub fn paste_values(&mut self, at: Addr) -> Result<(), String> {

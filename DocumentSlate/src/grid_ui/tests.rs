@@ -295,3 +295,139 @@ fn cell_links_follow() {
     assert_eq!(s.sel, Area::cell(a("B3")));
     assert_eq!(s.want_visible, Some(a("B3")));
 }
+
+/// Copy, cut and paste: cells of this sheet keep formulas and formats, another app's table comes
+/// in as cells, and what other apps get is tab-separated text plus an HTML table.
+#[test]
+fn clipboard_inside_and_from_other_apps() {
+    let mut s = shop();
+    s.set_editing(true);
+    let ctx = egui::Context::default();
+    s.select(Area::cell(a("D2")));
+    s.input = "=B2*C2".into();
+    s.editing_cell = Some(a("D2"));
+    s.commit();
+    s.clip(&ctx, Op::Copy);
+    assert_eq!(crate::clip::get().unwrap().text.trim_end(), "4.5");
+    s.select(Area::new(a("D3"), a("D4")));
+    s.clip(&ctx, Op::Paste);
+    assert_eq!(s.doc.cell(0, a("D3")).unwrap().input, "=B3*C3", "our own copy pastes the formula");
+    // Another app's text wins over an older copy of ours.
+    crate::clip::put("x\t7\ny\t8".into(), None, false);
+    s.select(Area::cell(a("F1")));
+    s.clip(&ctx, Op::Paste);
+    assert_eq!((s.doc.cell_text(0, a("F2")), s.doc.cell_text(0, a("G2"))), ("y".into(), "8".into()));
+    s.select(Area::cell(a("F5")));
+    s.context_action(&ctx, "pasteValues");
+    assert_eq!(s.doc.cell_text(0, a("G5")), "7");
+    // Cut moves.
+    s.select(Area::new(a("A2"), a("B2")));
+    s.context_action(&ctx, "cut");
+    let c = crate::clip::get().unwrap();
+    assert_eq!(c.text.trim_end(), "Pens\t3");
+    assert!(c.html.is_none_or(|h| !h.to_lowercase().contains("craft")));
+    s.select(Area::cell(a("A9")));
+    s.clip(&ctx, Op::Paste);
+    assert_eq!((s.doc.cell_text(0, a("A9")), s.doc.cell_text(0, a("A2"))), ("Pens".into(), String::new()));
+    s.clip(&ctx, Op::SelectAll);
+    assert_eq!(s.sel.first, a("A1"));
+    // Viewing: copy only.
+    s.set_editing(false);
+    let can = s.can_clip().unwrap();
+    assert!(can.copy && !can.cut && !can.paste);
+}
+
+/// The corner handles: a touch alone changes nothing, and a drag past the opposite corner keeps
+/// that corner.
+#[test]
+fn corner_handles_cross() {
+    let mut s = shop();
+    s.set_editing(true);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    let mut t = 0.0;
+    let mut frame = |s: &mut GridScreen, events: Vec<egui::Event>| {
+        t += 1.0 / 30.0;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(393.0, 851.0)));
+        let input = egui::RawInput { screen_rect, time: Some(t), events, ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| s.show(ui, &cx()));
+        })
+        .drop_without_applying_deltas();
+    };
+    s.select(Area::cell(a("C5")));
+    frame(&mut s, vec![]);
+    frame(&mut s, vec![]);
+    let corner = |s: &GridScreen, c: Addr, last: bool| {
+        let r = s.doc.cell_rect(s.sheet(), c).unwrap();
+        let g = s.last_geo.unwrap();
+        let (x, y) = if last { (r.0 + r.2, r.1 + r.3) } else { (r.0, r.1) };
+        let q = g.rect_auto(x, y, 0.0, 0.0);
+        q.min
+    };
+    let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut drag = |s: &mut GridScreen, from: Pos2, to: Pos2| {
+        frame(s, vec![egui::Event::PointerMoved(from), press(from, true)]);
+        for i in 0..=8 {
+            frame(s, vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 8.0))]);
+        }
+        frame(s, vec![press(to, false), egui::Event::PointerGone]);
+        frame(s, vec![]);
+    };
+    let k = corner(&s, a("C5"), true) + vec2(8.0, 8.0);
+    drag(&mut s, k, k);
+    assert_eq!(s.sel, Area::cell(a("C5")));
+    let to = k + (corner(&s, a("A2"), true) - corner(&s, a("C5"), true));
+    drag(&mut s, k, to);
+    assert_eq!(s.sel, Area::new(a("A2"), a("C5")));
+}
+
+/// A long press on the formula bar before it has the focus selects the word under the finger and
+/// opens the menu.
+#[test]
+fn long_press_in_the_formula_bar() {
+    let mut s = shop();
+    s.set_editing(true);
+    s.select(Area::cell(a("A2")));
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(393.0, 851.0));
+    let mut t = 0.0;
+    let mut frame = |s: &mut GridScreen, events: Vec<egui::Event>| {
+        t += 1.0 / 30.0;
+        let mut raw = egui::RawInput { screen_rect: Some(screen), time: Some(t), events, ..Default::default() };
+        crate::clip::feed(&mut raw);
+        ctx.run_ui(raw, |ui| {
+            crate::clip::begin(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| s.show(ui, &cx()));
+            crate::clip::text_boxes(ui.ctx(), screen);
+            crate::clip::end(ui.ctx());
+        })
+        .drop_without_applying_deltas();
+    };
+    frame(&mut s, vec![]);
+    frame(&mut s, vec![]);
+    let id = egui::Id::unique("grid-formula-input");
+    let r = ctx.read_response(id).unwrap().rect;
+    let p = pos2(r.left() + 14.0, r.center().y);
+    let touch = |down: bool| {
+        let phase = if down { egui::TouchPhase::Start } else { egui::TouchPhase::End };
+        vec![
+            egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: p, force: None },
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() },
+        ]
+    };
+    frame(&mut s, touch(true));
+    for _ in 0..40 {
+        frame(&mut s, vec![]);
+    }
+    frame(&mut s, touch(false));
+    for _ in 0..10 {
+        frame(&mut s, vec![]);
+    }
+    assert_eq!(crate::clip::focused_box(&ctx), Some(id));
+    assert_eq!(s.editing_cell, Some(a("A2")));
+    assert_eq!(s.input, "Pens");
+    assert!(crate::clip::box_can(&ctx, id).copy, "the word is selected");
+}

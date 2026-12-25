@@ -19,6 +19,7 @@ use std::path::Path;
 use eframe::egui;
 use slate_pdf::{AddedItem, CommentInfo, FormField, PageInfo, PageLink, PdfDoc, PdfError, Properties, TextLineInfo};
 
+use crate::clip::{Can, Op};
 use crate::doc_screen::{DocScreen, ScreenCtx};
 use crate::edit_bar::FileAction;
 use crate::theme::Tool;
@@ -419,6 +420,17 @@ fn in_dir(path: &Path, dir: &str) -> bool {
     path.parent().and_then(|p| p.file_name()).is_some_and(|n| n == dir)
 }
 
+impl PdfScreen {
+    /// The text of the selected item (text you added, or a comment).
+    fn selected_text(&self) -> Option<String> {
+        match self.e.selected.as_ref()? {
+            tools::Sel::Added(a) => a.text.clone(),
+            tools::Sel::Comment(c) => Some(c.text.clone()).filter(|t| !t.is_empty()),
+            tools::Sel::Link(_) => None,
+        }
+    }
+}
+
 impl DocScreen for PdfScreen {
     fn set_author(&mut self, name: &str) {
         self.author = name.trim().to_owned();
@@ -459,6 +471,7 @@ impl DocScreen for PdfScreen {
         self.e.selected = None;
         self.e.entry = None;
         self.v.drag = None;
+        self.v.pick = None;
     }
 
     fn show(&mut self, ui: &mut egui::Ui, cx: &ScreenCtx) {
@@ -540,6 +553,48 @@ impl DocScreen for PdfScreen {
         self.ocr_running()
     }
 
+    fn can_clip(&self) -> Option<Can> {
+        // Text picked on the page can be copied; text you added can be cut too.
+        let copy = self.v.pick.is_some() || self.selected_text().is_some();
+        let cut = self.v.pick.is_none() && matches!(&self.e.selected, Some(tools::Sel::Added(a)) if a.text.is_some());
+        Some(Can { cut, copy, paste: self.doc.is_some(), all: self.doc.is_some() })
+    }
+    fn clip(&mut self, ctx: &egui::Context, op: Op) {
+        match op {
+            Op::Copy => {
+                if let Some(text) = self.v.pick.take().map(|p| p.text).or_else(|| self.selected_text()) {
+                    crate::clip::put(text, None, false);
+                }
+            }
+            Op::Cut => {
+                if let Some(tools::Sel::Added(a)) = self.e.selected.clone()
+                    && let Some(text) = a.text
+                    && self.edit(|d| d.delete_added(a.page, a.index))
+                {
+                    self.e.selected = None;
+                    crate::clip::put(text, None, true);
+                }
+            }
+            Op::Paste => {
+                // As new text in the middle of the screen: the input row opens with it, so it can
+                // be checked before it goes on the page.
+                let Some((page, [x, y])) = self.v.middle else { return };
+                let Some(c) = crate::clip::get_or_note() else { return };
+                self.v.pick = None;
+                let left = (x - 100.0).max(18.0);
+                self.e.entry = Some(tools::Entry { kind: tools::EntryKind::AddText, page, rect: [left, y, left + 200.0, y + 18.0], text: c.text, focus: true });
+            }
+            Op::SelectAll => {
+                // The page in view (or the one text is picked on), like the viewer.
+                let page = self.v.pick.as_ref().map_or(self.v.middle.map_or(self.v.current_page, |m| m.0), |p| p.page());
+                let n = self.doc.as_mut().map_or(0, |doc| doc.glyph_count(page));
+                let now = ctx.input(|i| i.time);
+                if n == 0 || !self.set_pick(page, [0, n - 1], None, now) {
+                    self.say("No text on this page");
+                }
+            }
+        }
+    }
     fn undo(&mut self) {
         let Some(doc) = self.doc.as_mut() else { return };
         match doc.undo() {

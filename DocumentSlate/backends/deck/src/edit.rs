@@ -175,6 +175,11 @@ impl DeckDoc {
         self.ok("text.edit", p)
     }
 
+    /// Select from `anchor` to `caret` (paragraph, character) in the text being edited.
+    pub fn select_text(&mut self, anchor: (usize, usize), caret: (usize, usize)) -> DeckResult<()> {
+        self.ok("text.select", json!({"anchor": [anchor.0, anchor.1], "caret": [caret.0, caret.1]}))
+    }
+
     /// Type in a table cell.
     pub fn edit_cell(&mut self, table: ShapeId, row: usize, col: usize) -> DeckResult<()> {
         self.ok("text.edit", json!({"id": table.0, "cell": [row, col]}))
@@ -460,24 +465,35 @@ impl DeckDoc {
     pub fn duplicate_objects(&mut self, ids: &[ShapeId]) -> DeckResult<()> {
         self.ok("edit.duplicate", Self::with_ids(ids, json!({})))
     }
-    /// Cut the selection to the engine's own clipboard. Returns its plain text (for Android's
-    /// clipboard).
-    pub fn cut(&mut self) -> DeckResult<String> {
-        let r = self.run("edit.cut", json!({}))?;
-        Ok(r.get("text").and_then(Value::as_str).unwrap_or_default().to_string())
+    /// Cut the selection to the engine's own clipboard. Returns its plain text and its HTML (for
+    /// Android's clipboard).
+    pub fn cut(&mut self) -> DeckResult<(String, Option<String>)> {
+        self.copied("edit.cut")
     }
-    /// Copy the selection (objects or text). Returns its plain text.
-    pub fn copy(&mut self) -> DeckResult<String> {
-        let r = self.run("edit.copy", json!({}))?;
-        Ok(r.get("text").and_then(Value::as_str).unwrap_or_default().to_string())
+    /// Copy the selection (objects or text). Returns its plain text and its HTML.
+    pub fn copy(&mut self) -> DeckResult<(String, Option<String>)> {
+        self.copied("edit.copy")
+    }
+    fn copied(&mut self, cmd: &str) -> DeckResult<(String, Option<String>)> {
+        let r = self.run(cmd, json!({}))?;
+        let s = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
+        Ok((s("text").unwrap_or_default(), s("html")))
+    }
+    /// Select everything: the text being typed in, or else every object on the slide.
+    pub fn select_all(&mut self) -> DeckResult<()> {
+        self.ok("edit.selectAll", json!({}))
     }
     /// Paste what was copied inside the app.
     pub fn paste(&mut self) -> DeckResult<()> {
         self.ok("edit.paste", json!({}))
     }
-    /// Paste plain text from Android's clipboard.
-    pub fn paste_text(&mut self, text: &str) -> DeckResult<()> {
-        self.ok("edit.paste", json!({"text": text}))
+    /// Paste text from Android's clipboard, with its formatting when it brought HTML.
+    pub fn paste_text(&mut self, text: &str, html: Option<&str>) -> DeckResult<()> {
+        let mut p = json!({"text": text});
+        if let Some(h) = html {
+            p["html"] = json!(h);
+        }
+        self.ok("edit.paste", p)
     }
     pub fn bring_to_front(&mut self, ids: &[ShapeId]) -> DeckResult<()> {
         self.ok("arrange.bringToFront", Self::with_ids(ids, json!({})))

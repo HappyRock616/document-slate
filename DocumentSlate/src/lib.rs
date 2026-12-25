@@ -14,6 +14,7 @@ mod browse;
 #[cfg(target_os = "android")]
 mod android_ime;
 mod chrome;
+mod clip;
 mod code_ui;
 #[cfg(feature = "deck")]
 mod deck_ui;
@@ -1273,7 +1274,8 @@ impl SlateApp {
         }
     }
 
-    /// Edit-mode heading bar (fixed, accent): Done · title (* when changed) · Undo · Redo · Save.
+    /// Edit-mode heading bar (fixed, accent): Done · title (* when changed) · Undo · Redo · Save,
+    /// and under it Cut · Copy · Paste · Select all.
     fn edit_top_bar(&mut self, ui: &mut egui::Ui, inset: f32) {
         let frame = egui::Frame::new()
             .fill(self.tool.accent())
@@ -1326,6 +1328,27 @@ impl SlateApp {
                     self.save();
                 }
             });
+            // Second row: Cut · Copy · Paste · Select all, for the text box being typed in or
+            // else for the document.
+            let text_box = clip::focused_box(ui.ctx());
+            let doc_can = match (&self.viewer, &self.other) {
+                (Some(v), _) => Some(v.can_clip()),
+                (None, Some(o)) => o.can_clip(),
+                (None, None) => None,
+            };
+            if let Some(can) = doc_can {
+                let can = text_box.map_or(can, |id| clip::box_can(ui.ctx(), id));
+                if let Some(op) = clip::strip(ui, can, theme::ON_ACCENT) {
+                    let ctx = ui.ctx().clone();
+                    if text_box.is_some() {
+                        clip::send(&ctx, op);
+                    } else if let Some(v) = self.viewer.as_mut() {
+                        v.clip(op);
+                    } else if let Some(o) = self.other.as_mut() {
+                        o.clip(&ctx, op);
+                    }
+                }
+            }
         });
     }
 
@@ -1421,12 +1444,14 @@ impl eframe::App for SlateApp {
         if let Some(ime) = self.ime.as_mut() {
             ime.pump(_ctx, _raw_input);
         }
+        clip::feed(_raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if !self.started {
             self.startup();
         }
+        clip::begin(ui.ctx());
         if self.applied != Some((self.mode, self.tool)) {
             theme::apply(ui.ctx(), self.mode, self.tool);
             self.applied = Some((self.mode, self.tool));
@@ -1696,6 +1721,10 @@ impl eframe::App for SlateApp {
             _ => {}
         }
         self.incoming_prompt(ui.ctx());
+        // The pop-up menu of text boxes, clear of the status bar and the keyboard.
+        let screen = ui.ctx().content_rect();
+        clip::text_boxes(ui.ctx(), egui::Rect::from_min_max(screen.min + egui::vec2(0.0, inset), screen.max - egui::vec2(0.0, bottom_now)));
+        clip::end(ui.ctx());
         if let Some(m) = links::take_message() {
             self.status = m;
         }
@@ -1715,6 +1744,9 @@ impl eframe::App for SlateApp {
             let plain = self.other.as_ref().is_some_and(|o| o.plain_keyboard());
             if let Some(ime) = self.ime.as_mut() {
                 ime.set_plain(plain);
+                if clip::take_text_tapped(ui.ctx()) && ui.ctx().output(|o| o.ime.is_some()) {
+                    ime.show();
+                }
             }
         }
         // The keyboard bridge is polled, so keep frames coming while a text box has focus.

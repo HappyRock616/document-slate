@@ -101,19 +101,6 @@ pub fn open(uri: &str) -> Result<(), String> {
     }
 }
 
-/// Put `text` on the clipboard and say so.
-pub(crate) fn copy(text: &str, ctx: &egui::Context) {
-    #[cfg(target_os = "android")]
-    if let Some(app) = crate::android_bridge::app() {
-        let _ = crate::android_bridge::copy_text(app, "Document Slate", text);
-    }
-    #[cfg(not(target_os = "android"))]
-    ctx.copy_text(text.to_owned());
-    #[cfg(target_os = "android")]
-    let _ = ctx;
-    note("Copied");
-}
-
 /// Draw the pop-up (if one is showing). Call every frame, last, from the shell.
 pub fn draw(ctx: &egui::Context, top: f32, bottom: f32) {
     let Some(p) = POPUP.lock().ok().and_then(|g| g.clone()) else { return };
@@ -191,7 +178,7 @@ pub fn draw(ctx: &egui::Context, top: f32, bottom: f32) {
                         let copy_what = p.fields.iter().find(|(k, _)| k == "Password").map(|(_, v)| v.clone()).unwrap_or_else(|| p.text.clone());
                         let label = if p.fields.iter().any(|(k, _)| k == "Password") { "Copy password" } else { "Copy" };
                         if ui.add(egui::Button::new(RichText::new(label).size(15.0)).min_size(egui::vec2(w, 44.0))).clicked() {
-                            copy(&copy_what, ui.ctx());
+                            crate::clip::put(copy_what, None, false);
                         }
                     });
                 });

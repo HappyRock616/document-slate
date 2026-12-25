@@ -24,6 +24,7 @@ use slate_deck::touch::{ObjectKind, PointerKind};
 use slate_deck::links::DeckLink;
 use slate_deck::{DeckDoc, PdfLayout, PdfOptions, SaveFormat, ShapeId};
 
+use crate::clip::{Can, Op};
 use crate::doc_screen::{DocScreen, ScreenCtx};
 use crate::edit_bar::FileAction;
 use crate::theme::Tool;
@@ -101,6 +102,15 @@ pub struct DeckScreen {
     /// Handle position minus finger position at the start of a handle drag.
     grab: egui::Vec2,
     keyboard_wanted: bool,
+    /// The Cut / Copy / Paste pop-up shows next to the selection; `bar_at` is where the finger
+    /// was, for when nothing is selected.
+    sel_bar: bool,
+    /// While a text handle is dragged: the end of the selection that stays put.
+    handle_fixed: Option<(usize, usize)>,
+    bar_at: egui::Pos2,
+    /// The text of the last copy made here: while the clipboard still holds it, a paste uses the
+    /// engine's own copy (objects, formatting).
+    own_clip: Option<String>,
     blink_from: f64,
     /// Engine revision the format/look caches were read at.
     seen_rev: u64,
@@ -171,6 +181,10 @@ impl DeckScreen {
             gesture: None,
             grab: egui::Vec2::ZERO,
             keyboard_wanted: false,
+            sel_bar: false,
+            handle_fixed: None,
+            bar_at: egui::Pos2::ZERO,
+            own_clip: None,
             blink_from: 0.0,
             seen_rev: u64::MAX,
             fmt: serde_json::Value::Null,
@@ -302,6 +316,18 @@ impl DeckScreen {
         let events = ctx.input(|i| i.events.clone());
         let typing = self.typing();
         for e in events {
+            // A physical keyboard's Ctrl+C / X / V / A.
+            let op = match e {
+                egui::Event::Copy => Some(Op::Copy),
+                egui::Event::Cut => Some(Op::Cut),
+                egui::Event::Paste(_) => Some(Op::Paste),
+                egui::Event::Key { key: egui::Key::A, pressed: true, modifiers, .. } if modifiers.command => Some(Op::SelectAll),
+                _ => None,
+            };
+            if let Some(op) = op {
+                self.clip(ctx, op);
+                continue;
+            }
             let r = match e {
                 egui::Event::Text(t) if typing && !t.is_empty() => self.doc.type_text(&t),
                 egui::Event::Key { key, pressed: true, modifiers, .. } => match key {
@@ -325,6 +351,7 @@ impl DeckScreen {
                 _ => continue,
             };
             self.blink_from = ctx.input(|i| i.time);
+            self.sel_bar = false;
             self.act(r);
         }
     }
@@ -589,13 +616,23 @@ impl DeckScreen {
                 self.maybe_type_into_selected(x, y, tol, &sel_before);
             }
             self.keyboard_wanted = self.typing();
+            if self.keyboard_wanted {
+                crate::clip::text_tapped();
+            }
             self.blink_from = ctx.input(|i| i.time);
+            // The menu comes with a long press or a double tap; any other tap puts it away.
+            self.sel_bar = double;
+            self.bar_at = p;
         }
 
         // Selection frame, handles, caret.
         let accent = cx.accent;
-        for q in self.doc.text_selection_quads() {
+        let quads = self.doc.text_selection_quads();
+        let mut sel_box: Option<egui::Rect> = None;
+        for q in &quads {
             let pts: Vec<egui::Pos2> = q.iter().map(|p| pt(*p)).collect();
+            let r = egui::Rect::from_points(&pts);
+            sel_box = Some(sel_box.map_or(r, |b| b.union(r)));
             painter.add(egui::Shape::convex_polygon(pts, accent.gamma_multiply(0.35), egui::Stroke::NONE));
         }
         if typing {
@@ -644,6 +681,63 @@ impl DeckScreen {
                 adjust_knob(&painter, pt(q));
             }
         }
+        let held = self.text_handles(ui, area, &quads, &pt, &to_slide, accent);
+        // The pop-up menu: over the selected text, the selected objects, or where the finger was.
+        if self.sel_bar && !held && self.gesture.is_none() && self.show.is_none() {
+            let around = sel_box.or_else(|| {
+                let pts: Vec<egui::Pos2> = if self.typing() { Vec::new() } else { self.doc.selection_handles().iter().flat_map(|h| h.resize.map(pt)).collect() };
+                (!pts.is_empty()).then(|| egui::Rect::from_points(&pts))
+            });
+            let around = around.unwrap_or(egui::Rect::from_center_size(self.bar_at, egui::vec2(2.0, 28.0)));
+            if let Some(op) = self.can_clip().and_then(|can| crate::clip::bar(&ctx, "deck", around, area, can)) {
+                self.clip(&ctx, op);
+            }
+        }
+    }
+
+    /// Two round handles under the ends of the selected text; dragging one moves that end.
+    /// Returns whether one is being dragged.
+    #[allow(clippy::too_many_arguments)]
+    fn text_handles(
+        &mut self,
+        ui: &egui::Ui,
+        area: egui::Rect,
+        quads: &[[(f64, f64); 4]],
+        pt: &impl Fn((f64, f64)) -> egui::Pos2,
+        to_slide: &impl Fn(egui::Pos2) -> (f64, f64),
+        accent: egui::Color32,
+    ) -> bool {
+        const R: f32 = 9.0;
+        let (Some(first), Some(last)) = (quads.first(), quads.last()) else { return false };
+        // Corners run top-left, top-right, bottom-right, bottom-left.
+        let ends = [(pt(first[0]), pt(first[3])), (pt(last[1]), pt(last[2]))];
+        let knobs = ends.map(|(top, foot)| foot + (foot - top).normalized() * (R + 2.0));
+        let painter = ui.painter_at(area);
+        let mut held = false;
+        for (which, (top, foot)) in ends.into_iter().enumerate() {
+            let knob = knobs[which];
+            painter.line_segment([top, foot], egui::Stroke::new(2.0, accent));
+            painter.circle_filled(knob, R, accent);
+            let hit = crate::clip::handle_hit(knob, Some(knobs[1 - which]), R * 4.4);
+            let resp = ui.interact(hit, ui.scope_id().with(("deck-text-handle", which)), egui::Sense::drag());
+            if resp.drag_started() {
+                // The other end stays put.
+                self.handle_fixed = self.doc.text_ends().map(|(a, b)| if which == 0 { b } else { a });
+            }
+            if resp.dragged()
+                && let (Some(p), Some(fixed)) = (crate::clip::handle_aim(&resp, top + (foot - top) / 2.0), self.handle_fixed)
+            {
+                held = true;
+                self.sel_bar = true;
+                let (x, y) = to_slide(p);
+                // Past the other end is fine, right onto it isn't: the handles would be gone.
+                if let Some(at) = self.doc.text_pos_at(x, y).filter(|at| *at != fixed) {
+                    let r = self.doc.select_text(fixed, at);
+                    self.act(r);
+                }
+            }
+        }
+        held
     }
 
     /// The selection handle (resize, rotate, line end) within a finger's reach of `p`, on screen.
@@ -1083,6 +1177,39 @@ impl DocScreen for DeckScreen {
         }
     }
 
+    fn can_clip(&self) -> Option<Can> {
+        let selected = if self.typing() { self.doc.text_range_selected() } else { !self.doc.selected().is_empty() };
+        Some(Can::editor(selected))
+    }
+    fn clip(&mut self, _ctx: &egui::Context, op: Op) {
+        match op {
+            Op::Cut | Op::Copy => {
+                if !self.can_clip().is_some_and(|c| c.copy) {
+                    return;
+                }
+                let r = if op == Op::Cut { self.doc.cut() } else { self.doc.copy() };
+                if let Some((text, html)) = self.act(r) {
+                    self.own_clip = Some(text.clone());
+                    crate::clip::put(text, html, op == Op::Cut);
+                }
+            }
+            Op::Paste => {
+                let c = crate::clip::get().unwrap_or_default();
+                let ours = self.own_clip.as_deref() == Some(c.text.as_str());
+                if c.text.is_empty() && !ours {
+                    crate::links::note("Nothing to paste");
+                } else {
+                    let r = if ours { self.doc.paste() } else { self.doc.paste_text(&c.text, c.html.as_deref()) };
+                    self.act(r);
+                }
+            }
+            Op::SelectAll => {
+                let r = self.doc.select_all();
+                self.act(r);
+            }
+        }
+        self.sel_bar = op == Op::SelectAll;
+    }
     fn undo(&mut self) {
         let r = self.doc.undo();
         self.act(r);

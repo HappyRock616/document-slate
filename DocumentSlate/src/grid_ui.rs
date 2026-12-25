@@ -26,6 +26,7 @@ use eframe::egui::{self, Color32, FontFamily, Pos2, Rect, Sense, Vec2, pos2, vec
 use slate_grid::{Addr, Area, FunctionInfo, GridDoc, PdfOptions, SaveFormat};
 
 use crate::chrome;
+use crate::clip::{Can, Op};
 use crate::doc_screen::{DocScreen, ScreenCtx};
 use crate::edit_bar::FileAction;
 use crate::theme::Tool;
@@ -105,6 +106,8 @@ pub struct GridScreen {
     fit_width: bool,
     // ---- selection and the formula bar
     sel: Area,
+    /// While a corner handle is dragged: the corner cell that stays put.
+    handle_fixed: Option<Addr>,
     input: String,
     /// The cell (and document revision) `input` was loaded from, when not editing.
     input_for: Option<(usize, Addr, u64)>,
@@ -118,6 +121,11 @@ pub struct GridScreen {
     want_visible: Option<Addr>,
     /// Long-press menu: where, and when it opened.
     ctx_menu: Option<(Pos2, f64)>,
+    /// Viewer: cells were selected by a long press (to copy them).
+    picking: bool,
+    /// The text of the last copy made here: while the clipboard still holds it, a paste uses the
+    /// engine's own copy (formulas and formats).
+    own_clip: Option<String>,
     /// AutoFilter pop-up: where, which column, when it opened.
     filter_menu: Option<(Pos2, u32, f64)>,
     // ---- edit bar
@@ -186,6 +194,7 @@ impl GridScreen {
             content: None,
             fit_width: false,
             sel: Area::cell(Addr::new(0, 0)),
+            handle_fixed: None,
             input: String::new(),
             input_for: None,
             editing_cell: None,
@@ -194,6 +203,8 @@ impl GridScreen {
             keep_editing: false,
             want_visible: None,
             ctx_menu: None,
+            picking: false,
+            own_clip: None,
             filter_menu: None,
             tab: Tab::Cell,
             row: Row::None,
@@ -458,7 +469,7 @@ impl GridScreen {
                     st.store(ui.ctx(), input_id);
                 }
             }
-            if resp.gained_focus() && self.editing_cell.is_none() {
+            if resp.has_focus() && self.editing_cell.is_none() {
                 self.editing_cell = Some(self.sel.first);
             }
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -662,7 +673,7 @@ impl GridScreen {
         }
         // Selection: accent frame (+ a wash for ranges) and, in edit mode, two drag handles.
         let sel_rect = self.area_rect(&geo, self.sel);
-        let show_sel = self.editing || (self.search_open && !self.hits.is_empty());
+        let show_sel = self.editing || self.picking || (self.search_open && !self.hits.is_empty());
         if show_sel && let Some(sr) = sel_rect {
             let pc = painter.with_clip_rect(cells);
             if self.sel.first != self.sel.last {
@@ -676,7 +687,19 @@ impl GridScreen {
         let now = ctx.input(|i| i.time);
         let long = resp.long_touched() || resp.secondary_clicked();
         if !self.editing {
-            if resp.clicked() && !long {
+            if long {
+                // Long press: select the cell, to copy it (the handles take in more).
+                let at = resp.interact_pointer_pos().filter(|p| cells.contains(*p)).and_then(|p| {
+                    let (sx, sy) = geo.sheet_point(p);
+                    self.doc.hit(sheet, sx, sy)
+                });
+                if let Some(at) = at {
+                    self.select(Area::cell(at));
+                    self.picking = true;
+                }
+            } else if resp.clicked() && std::mem::take(&mut self.picking) {
+                // A tap clears the selection (and does nothing else).
+            } else if resp.clicked() {
                 // A tap on a linked cell follows the link; any other tap shows/hides the bars.
                 let linked = resp.interact_pointer_pos().filter(|p| cells.contains(*p)).and_then(|p| {
                     let (sx, sy) = geo.sheet_point(p);
@@ -743,9 +766,7 @@ impl GridScreen {
                 self.select(Area::new(Addr::new(at.row, 0), Addr::new(at.row, LAST_COL)));
             }
             if ui.interact(corner, ui.scope_id().with("grid-corner"), Sense::click()).clicked() {
-                self.commit();
-                let used = self.doc.used_range(sheet).unwrap_or(Area::cell(Addr::new(0, 0)));
-                self.select(Area::new(Addr::new(0, 0), used.last));
+                self.select_used();
             }
             if let Some(sr) = sel_rect {
                 self.handles(ui, &geo, sr, accent);
@@ -753,7 +774,22 @@ impl GridScreen {
         }
         if self.editing {
             self.keys(&ctx);
+        } else if self.picking && let Some(sr) = sel_rect {
+            self.handles(ui, &geo, sr, accent);
+            if !self.scrolled && !ctx.input(|i| i.pointer.any_down())
+                && let Some(op) = crate::clip::bar(&ctx, "grid", sr, cells, Can::viewer(true))
+            {
+                self.clip(&ctx, op);
+                self.picking = op == Op::SelectAll;
+            }
         }
+    }
+
+    /// Select everything on the sheet that's in use.
+    fn select_used(&mut self) {
+        self.commit();
+        let used = self.doc.used_range(self.sheet()).unwrap_or(Area::cell(Addr::new(0, 0)));
+        self.select(Area::new(Addr::new(0, 0), used.last));
     }
 
     fn sel_contains(&self, at: Addr) -> bool {
@@ -810,21 +846,28 @@ impl GridScreen {
             if !geo.cells.expand(R).contains(c) {
                 continue;
             }
-            let hit = Rect::from_center_size(c, Vec2::splat(R * 5.0));
+            let other = if which == 0 { sr.right_bottom() } else { sr.left_top() };
+            let hit = crate::clip::handle_hit(c, Some(other), R * 5.0);
             let resp = ui.interact(hit, ui.scope_id().with(("grid-handle", which)), Sense::drag());
             painter.circle_filled(c, R, Color32::WHITE);
             painter.circle_stroke(c, R, egui::Stroke::new(2.5, accent));
+            // Aim just inside the corner cell. The corner opposite stays, also when dragged past.
+            let inside = if which == 0 { Vec2::splat(1.0) } else { Vec2::splat(-1.0) };
+            let aim = crate::clip::handle_aim(&resp, c + inside);
+            if resp.drag_started() {
+                self.handle_fixed = Some(if which == 0 { self.sel.last } else { self.sel.first });
+            }
             if resp.dragged()
-                && let Some(p) = resp.interact_pointer_pos()
+                && let (Some(p), Some(aim)) = (resp.interact_pointer_pos(), aim)
             {
                 let p = p.clamp(geo.cells.min, geo.cells.max);
-                let (x, y) = geo.sheet_point(p);
+                let (x, y) = geo.sheet_point(aim.clamp(geo.cells.min, geo.cells.max));
                 if let Some(at) = self.doc.hit(sheet, x, y) {
                     if self.editing_cell.is_some() {
                         self.commit();
                     }
-                    let (first, last) = (self.sel.first, self.sel.last);
-                    self.sel = if which == 0 { Area::new(at, last) } else { Area::new(first, at) };
+                    let fixed = self.handle_fixed.unwrap_or(if which == 0 { self.sel.last } else { self.sel.first });
+                    self.sel = Area::new(fixed, at);
                     self.input_for = None;
                 }
                 // Dragging near the edge scrolls.
@@ -857,6 +900,10 @@ impl GridScreen {
         let events = ctx.input(|i| i.events.clone());
         for e in events {
             match e {
+                egui::Event::Copy => self.clip(ctx, Op::Copy),
+                egui::Event::Cut => self.clip(ctx, Op::Cut),
+                egui::Event::Paste(_) => self.clip(ctx, Op::Paste),
+                egui::Event::Key { key: egui::Key::A, pressed: true, modifiers, .. } if modifiers.command => self.clip(ctx, Op::SelectAll),
                 egui::Event::Text(t) if !t.is_empty() => {
                     self.begin_edit(Some(t));
                     return;
@@ -1080,24 +1127,20 @@ impl GridScreen {
     fn context_action(&mut self, ctx: &egui::Context, id: &str) {
         let t = self.target();
         match id {
-            "cut" | "copy" => {
-                let r = if id == "cut" { self.doc.cut(t) } else { self.doc.copy(t) };
-                if let Some(text) = self.act(r) {
-                    ctx.copy_text(text);
-                    self.say(if id == "cut" { "Cut — choose where to paste" } else { "Copied" });
-                }
-            }
+            "cut" => self.clip(ctx, Op::Cut),
+            "copy" => self.clip(ctx, Op::Copy),
             "openLink" => {
                 let at = self.sel.first;
                 self.follow_link(at);
             }
-            "paste" => {
-                let r = self.doc.paste(self.sel.first);
-                self.act(r);
-            }
+            "paste" => self.clip(ctx, Op::Paste),
             "pasteValues" => {
-                let r = self.doc.paste_values(self.sel.first);
-                self.act(r);
+                if let Some(c) = crate::clip::get_or_note() {
+                    // Another app's text has no formulas or formats: it goes in as it is.
+                    let ours = self.own_clip.as_deref() == Some(c.text.as_str());
+                    let r = if ours { self.doc.paste_values(self.sel.first) } else { self.doc.paste_text(self.sel.first, &c.text, None) };
+                    self.act(r);
+                }
             }
             "clear" => {
                 let r = self.doc.clear_contents(t);
@@ -1236,6 +1279,7 @@ impl DocScreen for GridScreen {
             self.ctx_menu = None;
             self.filter_menu = None;
         }
+        self.picking = false;
         self.editing = on;
     }
 
@@ -1379,6 +1423,39 @@ impl DocScreen for GridScreen {
         }
     }
 
+    fn can_clip(&self) -> Option<Can> {
+        Some(if self.editing { Can::editor(true) } else { Can::viewer(true) })
+    }
+    fn clip(&mut self, _ctx: &egui::Context, op: Op) {
+        match op {
+            Op::Cut | Op::Copy => {
+                self.commit();
+                let t = self.target();
+                let r = if op == Op::Cut { self.doc.cut(t) } else { self.doc.copy(t) };
+                if let Some((text, html)) = self.act(r) {
+                    self.own_clip = Some(text.clone());
+                    crate::clip::put(text, html, op == Op::Cut);
+                    if op == Op::Cut {
+                        self.say("Cut. Choose where to paste");
+                    }
+                }
+            }
+            Op::Paste => {
+                let c = crate::clip::get().unwrap_or_default();
+                let ours = self.own_clip.as_deref() == Some(c.text.as_str());
+                if c.text.is_empty() && !ours {
+                    self.say("Nothing to paste");
+                    return;
+                }
+                self.commit();
+                let at = self.sel.first;
+                let r = if ours { self.doc.paste(at) } else { self.doc.paste_text(at, &c.text, c.html.as_deref()) };
+                self.act(r);
+                self.input_for = None;
+            }
+            Op::SelectAll => self.select_used(),
+        }
+    }
     fn undo(&mut self) {
         self.cancel_edit();
         if self.doc.can_undo() {

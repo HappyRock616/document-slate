@@ -237,7 +237,7 @@ fn formulas_search_clipboard() {
     assert_eq!(doc.cell_text(0, a("C1")), "pear pie");
 
     // Copy/paste keeps relative formulas relative; paste values pastes the result only.
-    let text = doc.copy(r("B1")).unwrap();
+    let (text, _) = doc.copy(r("B1")).unwrap();
     assert_eq!(text.trim(), "5");
     doc.paste(a("B2")).unwrap();
     assert_eq!(doc.cell(0, a("B2")).unwrap().formula.as_deref(), Some("AVERAGE(A2:A4)"));
@@ -245,7 +245,7 @@ fn formulas_search_clipboard() {
     doc.paste_values(a("B3")).unwrap();
     assert_eq!(doc.cell(0, a("B3")).unwrap().formula, None);
     assert_eq!(num(&doc, 0, "B3"), 5.0);
-    doc.paste_text(a("E1"), "1\t2\n3\t4").unwrap();
+    doc.paste_text(a("E1"), "1\t2\n3\t4", None).unwrap();
     assert_eq!(num(&doc, 0, "F2"), 4.0);
     doc.clear_contents(r("E1:F2")).unwrap();
     assert_eq!(doc.cell(0, a("F2")).unwrap().value, CellValue::Empty);

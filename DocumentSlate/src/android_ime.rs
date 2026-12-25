@@ -56,6 +56,11 @@ impl ImeBridge {
         self.app.set_ime_editor_info(kind, TextInputAction::None, ImeOptions::IME_FLAG_NO_FULLSCREEN);
     }
 
+    /// Bring the keyboard up (nothing happens when it already is).
+    pub fn show(&self) {
+        self.app.show_soft_input(true);
+    }
+
     /// Switch between the normal and the plain (code) keyboard.
     pub fn set_plain(&mut self, on: bool) {
         if self.plain != on {

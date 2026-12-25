@@ -222,6 +222,18 @@ impl DeckDoc {
         self.state().ok().and_then(|s| s.selection.text.as_ref().map(|t| t.is_range())).unwrap_or(false)
     }
 
+    /// The two ends of the selected text (paragraph, character), first one first.
+    pub fn text_ends(&self) -> Option<((usize, usize), (usize, usize))> {
+        self.state().ok()?.selection.text.as_ref().map(|t| t.ordered())
+    }
+
+    /// The character position nearest to a slide point, in the text being edited.
+    pub fn text_pos_at(&self, x: f64, y: f64) -> Option<(usize, usize)> {
+        let st = self.state().ok()?;
+        let t = st.selection.text.as_ref()?;
+        Some(deckcraft_engine::cmd::text::text_pos_at(st, t, deckcraft_geom::Point::new(x, y)))
+    }
+
     /// The selected text as quads (four corners each, slide points).
     pub fn text_selection_quads(&self) -> Vec<[(f64, f64); 4]> {
         let Ok(st) = self.state() else { return vec![] };

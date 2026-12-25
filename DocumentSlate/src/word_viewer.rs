@@ -22,6 +22,7 @@ use wordcraft_engine::doc::{Document, StoryRef};
 use wordcraft_engine::layout::DocLayout;
 use wordcraft_engine::{Selection, Session};
 
+mod clip;
 mod fidelity;
 mod links;
 mod objects;
@@ -181,6 +182,16 @@ pub struct WordViewer {
     read_w_applied: f32,
     /// Scroll to this page + y (page points) on the next frame (outline jumps).
     jump_to: Option<(usize, f32)>,
+    // ---- selecting and the clipboard (src/word_viewer/clip.rs) ----
+    /// Viewer: text was selected by a long press (to copy it).
+    picking: bool,
+    /// The Cut / Copy / Paste pop-up shows next to the selection.
+    sel_bar: bool,
+    /// While a selection handle is dragged: the end that stays put.
+    handle_fixed: Option<wordcraft_engine::doc::Pos>,
+    /// The text of the last copy made here: while the clipboard still holds it, a paste uses the
+    /// engine's complete copy.
+    own_clip: Option<String>,
     // ---- objects (src/word_viewer/objects.rs) ----
     selected: Option<objects::SelectedObject>,
     obj_drag: Option<objects::ObjDrag>,
@@ -214,6 +225,7 @@ fn changes_nothing(id: &str) -> bool {
         || matches!(
             id,
             "format.state"
+                | "edit.copy"
                 | "review.proofing"
                 | "review.suggestions"
                 | "review.spelling"
@@ -327,6 +339,10 @@ impl WordViewer {
             read_mode: false,
             read_w_applied: 0.0,
             jump_to: None,
+            picking: false,
+            sel_bar: false,
+            handle_fixed: None,
+            own_clip: None,
             selected: None,
             obj_drag: None,
             chart_edit: None,
@@ -629,6 +645,8 @@ impl WordViewer {
     pub fn set_editing(&mut self, on: bool) {
         self.editing = on;
         self.keyboard_wanted = false;
+        self.sel_bar = false;
+        self.picking = false;
         if on {
             self.search_open = false;
             self.hits.clear();
@@ -736,7 +754,15 @@ impl WordViewer {
         let events = ctx.input(|i| i.events.clone());
         for e in events {
             match e {
+                // A physical keyboard's Ctrl+C / X / V / A.
+                egui::Event::Copy => self.clip(crate::clip::Op::Copy),
+                egui::Event::Cut => self.clip(crate::clip::Op::Cut),
+                egui::Event::Paste(_) => self.clip(crate::clip::Op::Paste),
+                egui::Event::Key { key: egui::Key::A, pressed: true, modifiers, .. } if modifiers.command => {
+                    self.clip(crate::clip::Op::SelectAll);
+                }
                 egui::Event::Text(t) if !t.is_empty() => {
+                    self.sel_bar = false;
                     self.run("text.insert", serde_json::json!({ "text": t }));
                 }
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
@@ -756,6 +782,7 @@ impl WordViewer {
                         egui::Key::Y if modifiers.command => "edit.redo",
                         _ => continue,
                     };
+                    self.sel_bar = false;
                     self.run(id, serde_json::json!({}));
                 }
                 _ => {}
@@ -771,6 +798,7 @@ impl WordViewer {
         if let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) {
             self.session.sel = Selection { anchor: pos.clone(), focus: pos };
             self.keyboard_wanted = true;
+            crate::clip::text_tapped();
             self.after_change();
         }
     }
@@ -894,11 +922,20 @@ impl WordViewer {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(total_w, total_h), egui::Sense::click());
             // Viewer mode: a tap on a link follows it; any other tap on the page shows/hides the
             // bars (the app reads `tapped`).
-            let viewer_tap = !self.editing && resp.clicked();
+            // (egui counts a long press as a click too.) With text selected, the tap only clears it.
+            let mut viewer_tap = !self.editing && resp.clicked() && !resp.long_touched();
+            if viewer_tap && std::mem::take(&mut self.picking) {
+                self.sel_bar = false;
+                viewer_tap = false;
+            }
+            let selecting = self.editing || self.picking;
+            // The selection's place on screen, for its pop-up menu.
+            let mut sel_box: Option<egui::Rect> = None;
             let mut link_tap: Option<(usize, egui::Pos2)> = None;
             let mut tap: Option<(usize, egui::Pos2, bool)> = None;
             // Each page's rectangle on screen (for turning a handle drag into a page point).
             let mut page_rects: Vec<egui::Rect> = Vec::with_capacity(self.layout.pages.len());
+            let mut handle_held = false;
             // Long-press (touch) selects the word, like double-tap.
             let select_word = resp.double_clicked() || resp.long_touched();
 
@@ -937,13 +974,17 @@ impl WordViewer {
                 }
                 let to_screen = |r: &egui::Rect| egui::Rect::from_min_size(screen.min + r.min.to_vec2() * scale, r.size() * scale);
 
-                // Selection (edit mode).
-                if self.editing && self.session.sel.anchor != self.session.sel.focus {
+                // Selection (edit mode, or picked in the viewer).
+                if selecting && self.session.sel.anchor != self.session.sel.focus {
                     let sel = &self.session.sel;
                     for (page, r) in self.layout.selection_rects(&self.session.doc, &sel.anchor, &sel.focus, i) {
                         if page == i {
                             let r = egui::Rect::from_min_size(egui::pos2(r.x, r.y), egui::vec2(r.w, r.h));
-                            painter.rect_filled(to_screen(&r), 0.0, accent.gamma_multiply(0.35));
+                            let r = to_screen(&r);
+                            painter.rect_filled(r, 0.0, accent.gamma_multiply(0.35));
+                            if r.intersects(ui.clip_rect()) {
+                                sel_box = Some(sel_box.map_or(r, |b| b.union(r)));
+                            }
                         }
                     }
                 }
@@ -951,6 +992,9 @@ impl WordViewer {
                 if let Some(c) = caret.as_ref().filter(|c| c.page == i) {
                     let r = egui::Rect::from_min_size(egui::pos2(c.x, c.top), egui::vec2(0.0, c.height));
                     let s = to_screen(&r);
+                    if self.session.sel.anchor == self.session.sel.focus {
+                        sel_box = Some(s);
+                    }
                     let since = ui.input(|inp| inp.time) - self.blink_from;
                     let shown = self.session.sel.anchor == self.session.sel.focus && (since < 0.5 || (since * 2.0) as i64 % 2 == 0);
                     if shown {
@@ -988,16 +1032,23 @@ impl WordViewer {
                 if self.selected.is_some() {
                     self.object_overlay(ui, &page_rects, scale, accent);
                 } else {
-                    self.selection_handles(ui, &page_rects, scale, accent);
+                    handle_held = self.selection_handles(ui, &page_rects, scale, accent);
                 }
+            } else if self.picking {
+                handle_held = self.selection_handles(ui, &page_rects, scale, accent);
             }
             if viewer_tap && !link_tap.is_some_and(|(page, p)| self.follow_link_at(page, p.x, p.y) || self.read_barcode_at(page, p)) {
                 self.tapped = true;
             }
-            // Viewer: long-press reads a barcode too small to find at screen resolution.
+            // Viewer: long-press selects the word under the finger; away from text it reads a
+            // barcode too small to find at screen resolution.
             if !self.editing && resp.long_touched() {
                 if let Some((i, r)) = resp.interact_pointer_pos().and_then(|p| page_rects.iter().enumerate().find(|(_, r)| r.contains(p)).map(|(i, r)| (i, (p - r.min) / scale))) {
-                    self.read_spot(ui.ctx(), i, [r.x, r.y]);
+                    self.sel_bar = false;
+                    self.picking = false;
+                    if !self.pick_word(i, r.x, r.y) {
+                        self.read_spot(ui.ctx(), i, [r.x, r.y]);
+                    }
                 }
             }
             if !self.editing {
@@ -1012,6 +1063,12 @@ impl WordViewer {
                 if word && self.selected.is_none() {
                     self.run("select.word", serde_json::json!({}));
                 }
+                // Like Android: the menu comes with a long press or a double tap (also on an
+                // empty spot, to paste there), and any other tap puts it away.
+                self.sel_bar = word;
+            }
+            if !handle_held {
+                self.selection_bar(ui.ctx(), sel_box, ui.clip_rect());
             }
             viewport
         });
@@ -1026,9 +1083,11 @@ impl WordViewer {
 
     /// Two round handles under the ends of a selection; dragging one moves that end of the
     /// selection (the page scrolls only when dragging elsewhere).
-    fn selection_handles(&mut self, ui: &mut egui::Ui, page_rects: &[egui::Rect], scale: f32, accent: egui::Color32) {
+    /// Returns whether one is being dragged.
+    fn selection_handles(&mut self, ui: &mut egui::Ui, page_rects: &[egui::Rect], scale: f32, accent: egui::Color32) -> bool {
+        let mut held = false;
         if self.session.sel.anchor == self.session.sel.focus {
-            return;
+            return held;
         }
         let (start, end) = if self.session.sel.anchor <= self.session.sel.focus {
             (self.session.sel.anchor.clone(), self.session.sel.focus.clone())
@@ -1037,35 +1096,47 @@ impl WordViewer {
         };
         const R: f32 = 11.0;
         let ends = [start.clone(), end.clone()];
+        let knobs = [&start, &end].map(|pos| {
+            let c = self.layout.caret(pos)?;
+            Some(page_rects.get(c.page)?.min + egui::vec2(c.x, c.top + c.height) * scale + egui::vec2(0.0, R + 2.0))
+        });
         for (which, pos) in [(0usize, start), (1usize, end)] {
             let Some(c) = self.layout.caret(&pos) else { continue };
             let Some(page) = page_rects.get(c.page) else { continue };
             // Stem from the bottom of the line, knob below it.
             let foot = page.min + egui::vec2(c.x, c.top + c.height) * scale;
             let knob = foot + egui::vec2(0.0, R + 2.0);
-            let hit = egui::Rect::from_center_size(knob, egui::vec2(R * 4.0, R * 4.0));
+            let hit = crate::clip::handle_hit(knob, knobs[1 - which], R * 4.0);
             let resp = ui.interact(hit, ui.scope_id().with(("sel-handle", which)), egui::Sense::drag());
             let painter = ui.painter();
             painter.line_segment([foot - egui::vec2(0.0, c.height * scale), foot], egui::Stroke::new(2.0, accent));
             painter.circle_filled(knob, R, accent);
+            if resp.drag_started() {
+                self.handle_fixed = Some(ends[1 - which].clone());
+            }
             if resp.dragged() {
-                if let Some(p) = resp.interact_pointer_pos() {
-                    // The point the user means is just above the knob (the line they're aiming at).
-                    let p = p - egui::vec2(0.0, R * 2.0 + 4.0);
+                held = true;
+                self.sel_bar = true;
+                let middle = foot - egui::vec2(0.0, c.height * scale / 2.0);
+                if let Some(p) = crate::clip::handle_aim(&resp, middle) {
                     if let Some((i, r)) = page_rects.iter().enumerate().min_by(|a, b| {
                         a.1.distance_to_pos(p).total_cmp(&b.1.distance_to_pos(p))
                     }) {
                         let local = ((p - r.min) / scale).to_pos2();
                         if let Some(hit_pos) = self.layout.hit(i, local.x, local.y, StoryRef::Body) {
-                            // The other end stays put; this end follows the finger.
-                            let other = ends[1 - which].clone();
-                            self.session.sel = Selection { anchor: other, focus: hit_pos };
-                            self.refresh_fmt();
+                            // The other end stays put; this end follows the finger, past the
+                            // other one too. (Never onto it: the handles would be gone.)
+                            let fixed = self.handle_fixed.clone().unwrap_or_else(|| ends[1 - which].clone());
+                            if hit_pos != fixed {
+                                self.session.sel = Selection { anchor: fixed, focus: hit_pos };
+                                self.refresh_fmt();
+                            }
                         }
                     }
                 }
             }
         }
+        held
     }
 
     /// Ask the worker for page `i` if what's on screen is missing, blurry or out of date.
