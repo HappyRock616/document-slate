@@ -3,7 +3,7 @@
 //! - The system clipboard. egui has none on Android (its Copy only fills a string inside the
 //!   app), so text goes through MainActivity: [`put`] and [`get`]. Formatting travels as HTML
 //!   next to the plain text, so a paste into another app or another document keeps it.
-//! - The strip under the edit bar ([`strip`]): Cut · Copy · Paste · Select all, always in sight.
+//! - The icons in the edit bar ([`strip`]): Cut · Copy · Paste · Select all, always in sight.
 //! - The pop-up over a selection after a long press or double tap ([`bar`]), as Android shows it.
 //! - Text boxes (search, formula bar, cards…): [`text_boxes`] gives them the same pop-up, and
 //!   [`send`] turns a tap on either one into the events egui's text boxes understand.
@@ -38,7 +38,7 @@ impl Op {
             Op::Cut => "cut",
             Op::Copy => "copy",
             Op::Paste => "paste",
-            Op::SelectAll => "select",
+            Op::SelectAll => "selectAll",
         }
     }
 }
@@ -268,42 +268,21 @@ pub fn end(ctx: &egui::Context) {
 
 // ---------------------------------------------------------------------------- strip and pop-up
 
-/// Height of the strip under the edit bar.
-pub const STRIP_H: f32 = 42.0;
-
-/// One button of the strip: icon and label side by side.
-fn strip_button(ui: &mut egui::Ui, op: Op, on: bool, w: f32, fg: Color32) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, STRIP_H), if on { egui::Sense::click() } else { egui::Sense::hover() });
-    let fg = if on { fg } else { fg.gamma_multiply(0.45) };
-    let p = ui.painter();
-    if resp.is_pointer_button_down_on() {
-        p.rect_filled(r.shrink(3.0), 10.0, Color32::from_white_alpha(60));
-    }
-    let galley = p.layout_no_wrap(op.label().to_owned(), crate::theme::semibold(13.5), fg);
-    let icon = 21.0;
-    let x = r.center().x - (icon + 5.0 + galley.size().x) / 2.0;
-    crate::icons::paint(p, Rect::from_center_size(egui::pos2(x + icon / 2.0, r.center().y), egui::Vec2::splat(icon)), op.icon(), fg, fg);
-    p.galley(egui::pos2(x + icon + 5.0, r.center().y - galley.size().y / 2.0), galley, fg);
-    resp
-}
-
-/// Cut · Copy · Paste · Select all across the edit bar. What can't be done now is dimmed.
-pub fn strip(ui: &mut egui::Ui, can: Can, fg: Color32) -> Option<Op> {
+/// Cut · Copy · Paste · Select all as icons in the edit bar's row, each `w` wide. What can't be
+/// done now is dimmed.
+pub fn strip(ui: &mut egui::Ui, can: Can, fg: Color32, w: f32) -> Option<Op> {
     let mut picked = None;
-    let out = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        // "Select all" needs more room than the others.
-        let unit = ui.available_width().min(560.0) / 4.4;
-        for op in Op::ALL {
-            let w = if op == Op::SelectAll { unit * 1.4 } else { unit };
-            if strip_button(ui, op, can.has(op), w, fg).clicked() {
-                picked = Some(op);
-            }
+    let mut area = Rect::NOTHING;
+    for op in Op::ALL {
+        let resp = crate::chrome::slim_button(ui, op.icon(), op.label(), fg, w, can.has(op));
+        area |= resp.rect;
+        if resp.clicked() {
+            picked = Some(op);
         }
-    });
+    }
     with(|s| {
-        s.rects.push(out.response.rect);
-        s.strip_bottom = out.response.rect.bottom();
+        s.rects.push(area);
+        s.strip_bottom = area.bottom();
     });
     picked
 }

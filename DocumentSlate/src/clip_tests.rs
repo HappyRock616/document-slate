@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How wide the strip's buttons are here.
+const W: f32 = 48.0;
+
 /// A phone screen with the strip on top and one text box under it.
 struct Phone {
     ctx: egui::Context,
@@ -43,10 +46,13 @@ impl Phone {
             begin(ui.ctx());
             egui::Panel::top("top").show(ui, |ui| {
                 let can = focused_box(ui.ctx()).map_or(Can::default(), |id| box_can(ui.ctx(), id));
-                bar_area = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), STRIP_H));
-                if let Some(op) = strip(ui, can, Color32::WHITE) {
-                    send(ui.ctx(), op);
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    bar_area = Rect::from_min_size(ui.cursor().min, egui::vec2(4.0 * W, crate::chrome::EDIT_BAR));
+                    if let Some(op) = strip(ui, can, Color32::WHITE, W) {
+                        send(ui.ctx(), op);
+                    }
+                });
             });
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.add_space(200.0);
@@ -98,9 +104,8 @@ impl Phone {
 
     /// The middle of a strip button.
     fn button(&self, op: Op) -> egui::Pos2 {
-        let unit = self.strip.width().min(560.0) / 4.4;
         let i = Op::ALL.iter().position(|o| *o == op).unwrap() as f32;
-        egui::pos2(self.strip.left() + unit * (i + 0.5), self.strip.center().y)
+        egui::pos2(self.strip.left() + W * (i + 0.5), self.strip.center().y)
     }
 }
 

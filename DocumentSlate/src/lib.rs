@@ -1110,7 +1110,7 @@ impl SlateApp {
                     });
                     // Word Slate: code/document switch.
                     if let Some(on) = code_view {
-                        if chrome::mode_switch(ui, on, accent).clicked() {
+                        if chrome::mode_switch(ui, on, accent, chrome::TOUCH).clicked() {
                             act = Some("codeview");
                         }
                     }
@@ -1274,17 +1274,32 @@ impl SlateApp {
         }
     }
 
-    /// Edit-mode heading bar (fixed, accent): Done · title (* when changed) · Undo · Redo · Save,
-    /// and under it Cut · Copy · Paste · Select all.
+    /// Edit-mode top bar (fixed, accent), one slim row of icons: Done · Cut · Copy · Paste ·
+    /// Select all · Undo · Redo · Save (with a dot while there are unsaved changes). No file name:
+    /// the room is needed for the document (the viewer bar shows it).
     fn edit_top_bar(&mut self, ui: &mut egui::Ui, inset: f32) {
         let frame = egui::Frame::new()
             .fill(self.tool.accent())
-            .inner_margin(egui::Margin { left: 4, right: 4, top: (inset + 2.0).min(120.0) as i8, bottom: 2 });
+            .inner_margin(egui::Margin { left: 4, right: 4, top: inset.min(120.0) as i8, bottom: 0 });
         egui::Panel::top("edit_top_bar").frame(frame).resizable(false).show_separator_line(false).show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = chrome::EDIT_BAR;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let fg = theme::ON_ACCENT;
-                if chrome::bar_button(ui, "check", "Done", fg).clicked() {
+                // Cut, Copy, Paste and Select all work on the text box being typed in, or else on
+                // the document.
+                let text_box = clip::focused_box(ui.ctx());
+                let can = match (&self.viewer, &self.other) {
+                    (Some(v), _) => Some(v.can_clip()),
+                    (None, Some(o)) => o.can_clip(),
+                    (None, None) => None,
+                }
+                .map(|can| text_box.map_or(can, |id| clip::box_can(ui.ctx(), id)));
+                let code = self.code_view_state();
+                let room = ui.available_width() - if code.is_some() { chrome::MODE_SWITCH_W } else { 0.0 };
+                let buttons = if can.is_some() { 8.0 } else { 4.0 };
+                let w = (room / buttons).clamp(34.0, 56.0);
+                if chrome::slim_button(ui, "check", "Done", fg, w, true).clicked() {
                     if let Some(v) = self.viewer.as_mut() {
                         v.set_editing(false);
                     }
@@ -1294,51 +1309,16 @@ impl SlateApp {
                     return;
                 }
                 // Word Slate: code/document switch next to Done.
-                let code = self.code_view_state();
                 if let Some(on) = code {
-                    if chrome::mode_switch(ui, on, self.tool.accent()).clicked() {
+                    if chrome::mode_switch(ui, on, self.tool.accent(), chrome::EDIT_BAR).clicked() {
                         self.toggle_code_view();
                         ui.ctx().request_repaint();
                         return;
                     }
                 }
-                let title = format!("{}{}", if self.doc_dirty() { "* " } else { "" }, self.doc_name());
-                let title_w = (ui.available_width() - 3.0 * chrome::TOUCH - 4.0).max(40.0);
-                ui.allocate_ui_with_layout(egui::vec2(title_w, chrome::TOUCH), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_width(title_w);
-                    ui.add(egui::Label::new(egui::RichText::new(title).color(fg).size(16.0).strong()).truncate());
-                });
-                if let Some(v) = self.viewer.as_mut() {
-                    if chrome::bar_button(ui, "undo", "Undo", fg).clicked() {
-                        v.run("edit.undo", serde_json::json!({}));
-                    }
-                    if chrome::bar_button(ui, "redo", "Redo", fg).clicked() {
-                        v.run("edit.redo", serde_json::json!({}));
-                    }
-                }
-                if let Some(o) = self.other.as_mut() {
-                    if chrome::bar_button(ui, "undo", "Undo", fg).clicked() {
-                        o.undo();
-                    }
-                    if chrome::bar_button(ui, "redo", "Redo", fg).clicked() {
-                        o.redo();
-                    }
-                }
-                if chrome::bar_button(ui, "save", "Save", fg).clicked() {
-                    self.save();
-                }
-            });
-            // Second row: Cut · Copy · Paste · Select all, for the text box being typed in or
-            // else for the document.
-            let text_box = clip::focused_box(ui.ctx());
-            let doc_can = match (&self.viewer, &self.other) {
-                (Some(v), _) => Some(v.can_clip()),
-                (None, Some(o)) => o.can_clip(),
-                (None, None) => None,
-            };
-            if let Some(can) = doc_can {
-                let can = text_box.map_or(can, |id| clip::box_can(ui.ctx(), id));
-                if let Some(op) = clip::strip(ui, can, theme::ON_ACCENT) {
+                // On a wide screen the rest sits at the right.
+                ui.add_space((room - buttons * w).max(0.0));
+                if let Some(op) = can.and_then(|can| clip::strip(ui, can, fg, w)) {
                     let ctx = ui.ctx().clone();
                     if text_box.is_some() {
                         clip::send(&ctx, op);
@@ -1348,7 +1328,34 @@ impl SlateApp {
                         o.clip(&ctx, op);
                     }
                 }
-            }
+                let undo = chrome::slim_button(ui, "undo", "Undo", fg, w, true).clicked();
+                let redo = chrome::slim_button(ui, "redo", "Redo", fg, w, true).clicked();
+                if let Some(v) = self.viewer.as_mut() {
+                    if undo {
+                        v.run("edit.undo", serde_json::json!({}));
+                    }
+                    if redo {
+                        v.run("edit.redo", serde_json::json!({}));
+                    }
+                }
+                if let Some(o) = self.other.as_mut() {
+                    if undo {
+                        o.undo();
+                    }
+                    if redo {
+                        o.redo();
+                    }
+                }
+                let save = chrome::slim_button(ui, "save", "Save", fg, w, true);
+                if self.doc_dirty() {
+                    let c = save.rect.center() + egui::vec2(11.0, -11.0);
+                    ui.painter().circle_filled(c, 5.5, self.tool.accent());
+                    ui.painter().circle_filled(c, 4.0, fg);
+                }
+                if save.clicked() {
+                    self.save();
+                }
+            });
         });
     }
 

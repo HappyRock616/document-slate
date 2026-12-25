@@ -36,11 +36,41 @@ pub fn bar_button(ui: &mut egui::Ui, name: &str, hint: &str, fg: Color32) -> egu
     resp.on_hover_text(hint)
 }
 
+/// Height of the edit-mode top bar (under the status bar): one row, as slim as a finger allows.
+pub const EDIT_BAR: f32 = 44.0;
+
+/// An icon-only button of the edit-mode top bar, `w` wide. Dimmed when it can't be used now.
+pub fn slim_button(ui: &mut egui::Ui, name: &str, hint: &str, fg: Color32, w: f32, enabled: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, EDIT_BAR), if enabled { Sense::click() } else { Sense::hover() });
+    let fg = if enabled { fg } else { fg.gamma_multiply(0.45) };
+    let p = ui.painter();
+    if resp.is_pointer_button_down_on() {
+        p.circle_filled(r.center(), EDIT_BAR.min(w) / 2.0 - 1.0, Color32::from_white_alpha(60));
+    }
+    if name == "selectAll" {
+        select_all_icon(p, r.center(), fg);
+    } else {
+        icon(p, r, name, fg, fg);
+    }
+    resp.on_hover_text(hint)
+}
+
+/// A dashed frame around lines of text (upstream has no icon for "select all").
+fn select_all_icon(p: &egui::Painter, c: egui::Pos2, fg: Color32) {
+    let stroke = egui::Stroke::new(1.7, fg);
+    let r = Rect::from_center_size(c, Vec2::splat(18.0));
+    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    p.extend(egui::Shape::dashed_line(&corners, stroke, 3.6, 3.6));
+    for (y, w) in [(-3.5, 9.0), (0.0, 9.0), (3.5, 6.0)] {
+        p.line_segment([c + egui::vec2(-4.5, y), c + egui::vec2(w - 4.5, y)], stroke);
+    }
+}
+
 /// Word Slate's code/document switch for the accent bars: a two-part pill, `</>` (code) and a
 /// page (document), the active half filled white. A tap anywhere switches.
 pub const MODE_SWITCH_W: f32 = 84.0;
-pub fn mode_switch(ui: &mut egui::Ui, code_on: bool, app: Color32) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(MODE_SWITCH_W, TOUCH), Sense::click());
+pub fn mode_switch(ui: &mut egui::Ui, code_on: bool, app: Color32, h: f32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(MODE_SWITCH_W, h), Sense::click());
     let pill = Rect::from_center_size(r.center(), egui::vec2(MODE_SWITCH_W - 6.0, 34.0));
     let p = ui.painter();
     let fg = crate::theme::ON_ACCENT;
