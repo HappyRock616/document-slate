@@ -76,20 +76,13 @@ impl GridScreen {
             self.input_row(ui, accent);
         }
         // Tab strip (as Word's): icon + label, the current one in the accent colour.
-        let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::hover());
+        let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), chrome::TABS_H), egui::Sense::hover());
         let w = strip.width() / TABS.len() as f32;
         for (i, (t, icon, label)) in TABS.into_iter().enumerate() {
             let r = egui::Rect::from_min_size(egui::pos2(strip.left() + i as f32 * w, strip.top()), egui::vec2(w, strip.height()));
             let resp = ui.interact(r, ui.scope_id().with(("grid-tab", i)), egui::Sense::click());
             let selected = self.tab == t;
-            let fg = if selected { accent } else { ui.visuals().text_color().gamma_multiply(0.7) };
-            let p = ui.painter();
-            icons::icon(p, egui::Rect::from_center_size(egui::pos2(r.center().x, r.top() + 20.0), egui::Vec2::splat(chrome::ICON)), icon, fg, accent);
-            p.text(egui::pos2(r.center().x, r.bottom() - 12.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), fg);
-            if selected {
-                let bar = egui::Rect::from_center_size(egui::pos2(r.center().x, r.bottom() - 2.0), egui::vec2(28.0, 3.0));
-                p.rect_filled(bar, 1.5, accent);
-            }
+            chrome::tab(ui, r, label, selected, accent, |p, r, fg| icons::icon(p, r, icon, fg, accent));
             if resp.clicked() && self.tab != t {
                 self.tab = t;
                 self.row = Row::None;

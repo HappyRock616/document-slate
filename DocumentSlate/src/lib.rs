@@ -1373,7 +1373,7 @@ impl SlateApp {
                 .show_separator_line(false)
                 .show(ui, |_| {});
         }
-        let frame = egui::Frame::new().fill(surface).inner_margin(egui::Margin::symmetric(8, 4));
+        let frame = egui::Frame::new().fill(surface).inner_margin(egui::Margin::symmetric(8, 2));
         let tab = &mut self.edit_tab;
         let ins = &mut self.insert_state;
         let mut action = None;

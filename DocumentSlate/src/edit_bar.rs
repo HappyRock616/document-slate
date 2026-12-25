@@ -180,20 +180,13 @@ pub fn show(ui: &mut egui::Ui, v: &mut WordViewer, tab: &mut Tab, ins: &mut Inse
         }
     }
     // Tab strip: icon + label, the current tab in the accent colour with a bar under it.
-    let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::hover());
+    let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), chrome::TABS_H), egui::Sense::hover());
     let w = strip.width() / TABS.len() as f32;
     for (i, (t, icon, label)) in TABS.into_iter().enumerate() {
         let r = egui::Rect::from_min_size(egui::pos2(strip.left() + i as f32 * w, strip.top()), egui::vec2(w, strip.height()));
         let resp = ui.interact(r, ui.scope_id().with(("tab", i)), egui::Sense::click());
         let selected = *tab == t;
-        let fg = if selected { accent } else { ui.visuals().text_color().gamma_multiply(0.7) };
-        let p = ui.painter();
-        chrome::icon(p, egui::Rect::from_center_size(egui::pos2(r.center().x, r.top() + 20.0), egui::Vec2::splat(chrome::ICON)), icon, fg, accent);
-        p.text(egui::pos2(r.center().x, r.bottom() - 12.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), fg);
-        if selected {
-            let bar = egui::Rect::from_center_size(egui::pos2(r.center().x, r.bottom() - 2.0), egui::vec2(28.0, 3.0));
-            p.rect_filled(bar, 1.5, accent);
-        }
+        chrome::tab(ui, r, label, selected, accent, |p, r, fg| chrome::icon(p, r, icon, fg, accent));
         if resp.clicked() {
             *tab = t;
         }

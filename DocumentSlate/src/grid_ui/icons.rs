@@ -238,25 +238,9 @@ pub fn icon(p: &egui::Painter, r: Rect, name: &str, fg: Color32, accent: Color32
     let _ = BLUE;
 }
 
-/// Copy of `chrome::tool` (icon with a label under it, 60×60) that also draws "g." icons.
+/// `chrome::tool` that also draws "g." icons.
 pub fn tool(ui: &mut egui::Ui, name: &str, label: &str, on: bool, accent: Color32) -> egui::Response {
-    let fg = ui.visuals().text_color();
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(60.0, 60.0), egui::Sense::click());
-    let p = ui.painter();
-    let bg = if on {
-        Some(accent.gamma_multiply(0.30))
-    } else if resp.is_pointer_button_down_on() {
-        Some(fg.gamma_multiply(0.12))
-    } else {
-        None
-    };
-    if let Some(bg) = bg {
-        p.rect_filled(r.shrink(2.0), 10.0, bg);
-    }
-    let icon_r = Rect::from_center_size(egui::pos2(r.center().x, r.top() + 22.0), Vec2::splat(chrome::ICON));
-    icon(p, icon_r, name, fg, accent);
-    p.text(egui::pos2(r.center().x, r.bottom() - 11.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), fg.gamma_multiply(0.85));
-    resp
+    chrome::tool_with(ui, label, on, accent, |p, r, fg| icon(p, r, name, fg, accent))
 }
 
 /// Copy of `chrome::tool_menu` (a tool that opens an upward pop-up menu) using [`tool`].

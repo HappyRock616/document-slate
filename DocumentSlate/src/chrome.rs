@@ -129,11 +129,22 @@ pub fn edit_pill(ui: &mut egui::Ui, label: &str, app: Color32, w: f32) -> egui::
     resp.on_hover_text(label)
 }
 
-/// A tool-row button: icon with a short label under it (56×60). `on` = active (e.g. Bold at
-/// the caret), shown with a tinted rounded background.
+/// Icon size in the edit-mode bottom bar.
+const BAR_ICON: f32 = 22.0;
+/// Height of a tool-row button and of the tab row under it.
+pub const TOOL_H: f32 = 50.0;
+pub const TABS_H: f32 = 46.0;
+
+/// A tool-row button: icon with a short label under it. `on` = active (e.g. Bold at the caret),
+/// shown with a tinted rounded background.
 pub fn tool(ui: &mut egui::Ui, name: &str, label: &str, on: bool, accent: Color32) -> egui::Response {
+    tool_with(ui, label, on, accent, |p, r, fg| icons::paint(p, r, name, fg, accent))
+}
+
+/// [`tool`] with its own drawing: `draw` gets the icon's square and the line color.
+pub fn tool_with(ui: &mut egui::Ui, label: &str, on: bool, accent: Color32, draw: impl FnOnce(&egui::Painter, Rect, Color32)) -> egui::Response {
     let fg = ui.visuals().text_color();
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(60.0, 60.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(60.0, TOOL_H), Sense::click());
     let p = ui.painter();
     let bg = if on {
         Some(accent.gamma_multiply(0.30))
@@ -143,18 +154,29 @@ pub fn tool(ui: &mut egui::Ui, name: &str, label: &str, on: bool, accent: Color3
         None
     };
     if let Some(bg) = bg {
-        p.rect_filled(r.shrink(2.0), 10.0, bg);
+        p.rect_filled(r.shrink2(egui::vec2(2.0, 1.0)), 10.0, bg);
     }
-    let icon_r = Rect::from_center_size(egui::pos2(r.center().x, r.top() + 22.0), Vec2::splat(ICON));
-    icons::paint(p, icon_r, name, fg, accent);
+    draw(p, Rect::from_center_size(egui::pos2(r.center().x, r.top() + 17.0), Vec2::splat(BAR_ICON)), fg);
     p.text(
-        egui::pos2(r.center().x, r.bottom() - 11.0),
+        egui::pos2(r.center().x, r.bottom() - 10.0),
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(11.0),
         fg.gamma_multiply(0.85),
     );
     resp
+}
+
+/// One tab of the row under the tools, in `r`: icon and label, the current one in the app's color
+/// with a bar under it. `draw` gets the icon's square and the line color.
+pub fn tab(ui: &egui::Ui, r: Rect, label: &str, selected: bool, accent: Color32, draw: impl FnOnce(&egui::Painter, Rect, Color32)) {
+    let fg = if selected { accent } else { ui.visuals().text_color().gamma_multiply(0.7) };
+    let p = ui.painter();
+    draw(p, Rect::from_center_size(egui::pos2(r.center().x, r.top() + 14.0), Vec2::splat(BAR_ICON)), fg);
+    p.text(egui::pos2(r.center().x, r.bottom() - 12.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), fg);
+    if selected {
+        p.rect_filled(Rect::from_center_size(egui::pos2(r.center().x, r.bottom() - 2.0), egui::vec2(28.0, 3.0)), 1.5, accent);
+    }
 }
 
 /// A tool-row button that opens a small pop-up menu of less-used choices.
@@ -176,7 +198,9 @@ pub fn tool_menu(ui: &mut egui::Ui, name: &str, label: &str, accent: Color32, me
 /// Soft fades at the ends of a sideways-scrolling tool row, with a chevron, so it's clear that
 /// more tools are off-screen (a swipe reveals them).
 pub fn scroll_hints<R>(ui: &egui::Ui, out: &egui::scroll_area::ScrollAreaOutput<R>) {
-    let r = out.inner_rect;
+    // Just the row: the scroll area itself can be taller than its tools.
+    let mut r = out.inner_rect;
+    r.max.y = r.max.y.min(r.top() + out.content_size.y);
     let hidden_right = out.content_size.x - out.state.clamped_offset().x - r.width();
     let hidden_left = out.state.clamped_offset().x;
     let bg = ui.visuals().panel_fill;
@@ -216,7 +240,7 @@ pub fn menu_item(ui: &mut egui::Ui, text: &str) -> bool {
 
 /// A thin vertical divider between groups in a tool row.
 pub fn divider(ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(egui::vec2(9.0, 44.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(egui::vec2(9.0, TOOL_H - 12.0), Sense::hover());
     let c = ui.visuals().text_color().gamma_multiply(0.2);
     ui.painter().line_segment([r.center_top(), r.center_bottom()], egui::Stroke::new(1.0, c));
 }
