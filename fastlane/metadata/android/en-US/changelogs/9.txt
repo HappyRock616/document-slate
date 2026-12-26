@@ -1,5 +1,6 @@
-- Cut, Copy, Paste and Select all in the edit bar of every app, and a long-press menu. Copies go to and from other apps, with formatting.
-- Word Slate keeps more of a Word file when saving: list numbering, tracked table changes, form fields, comment links, picture crops.
-- Page layout closer to Microsoft Word. New documents use the free Inter font.
-- Page Slate: text you add keeps accents, Greek and Cyrillic.
+- Cut, Copy, Paste and Select all in every app: icons in the edit bar or a long press.
+- Slimmer toolbars: more room for your document.
+- Scan Slate has its own camera: page after page, re-do, paper frame, light. New permission: Camera, only for scanning.
+- Word Slate keeps more of a Word file when saving; layout closer to Word; new documents use Inter.
+- Page Slate: added text keeps accents, Greek and Cyrillic.
 - Fixed: washed-out colors with a keyboard attached.
